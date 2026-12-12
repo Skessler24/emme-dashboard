@@ -1,6 +1,5 @@
 import { timingSafeEqual } from 'crypto';
-import { getConfig, graphConfigured } from './config';
-import { GraphError, userIsAdmin } from './graphClient';
+import { getConfig } from './config';
 import { FnContext, HttpRequest, header, json } from './http';
 
 export type Principal = {
@@ -9,7 +8,12 @@ export type Principal = {
   email: string;
 };
 
-const adminCache = new Map<string, { value: boolean; expires: number }>();
+const ADMIN_EMAILS = [
+  'skessler@emmeco.org',
+  'jenriat@emmeco.org',
+  'jriat@emmeco.org',
+  'skeppler@emmeco.org',
+];
 
 export function readPrincipal(req: HttpRequest): Principal | null {
   const directId = header(req, 'x-ms-client-principal-id');
@@ -62,24 +66,9 @@ export function automationAuthorized(req: HttpRequest): boolean {
 
 export async function resolveIsAdmin(email: string): Promise<{ isAdmin: boolean; check: string }> {
   if (!email) return { isAdmin: false, check: 'signed-out' };
-  // Temporary access until Entra admin consent lets the Emme Admin group check succeed.
-  // Remove EMME_ADMIN_EMAILS after that group lookup works.
-  if (getConfig().adminEmails.indexOf(email.trim().toLowerCase()) !== -1) {
-    return { isAdmin: true, check: 'allowlist' };
-  }
-  if (!graphConfigured()) return { isAdmin: false, check: 'not-configured' };
-  const cached = adminCache.get(email);
-  if (cached && cached.expires > Date.now()) {
-    return { isAdmin: cached.value, check: 'cache' };
-  }
-  try {
-    const isAdmin = await userIsAdmin(email);
-    adminCache.set(email, { value: isAdmin, expires: Date.now() + 5 * 60 * 1000 });
-    return { isAdmin, check: 'graph' };
-  } catch (err) {
-    const message = err instanceof GraphError ? err.message : 'Admin group lookup failed';
-    return { isAdmin: false, check: message };
-  }
+  const key = email.trim().toLowerCase();
+  if (ADMIN_EMAILS.indexOf(key) !== -1) return { isAdmin: true, check: 'allowlist' };
+  return { isAdmin: false, check: 'not-admin' };
 }
 
 export async function requireUser(context: FnContext, req: HttpRequest): Promise<Principal | null> {
