@@ -5,8 +5,8 @@
       "type": "httpTrigger",
       "direction": "in",
       "name": "req",
-      "methods": ["get", "post", "options"],
-      "route": "reflective-supervision/{*rest}"
+      "methods": ["get", "put", "post", "options"],
+      "route": "reflective-supervision"
     },
     {
       "type": "http",

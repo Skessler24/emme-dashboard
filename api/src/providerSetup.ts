@@ -1,4 +1,4 @@
-import { GraphError, getSharePointSiteId, getUserDisplayName, graphGet, graphGetText, graphIsConfigured } from './graphClient';
+import { GraphError, candidateSiteIds, getUserDisplayName, graphGet, graphGetText, graphIsConfigured, siteHoldingFolder } from './graphClient';
 
 /**
  * Finds a provider's existing SharePoint folder by their emmeco.org email.
@@ -8,8 +8,9 @@ import { GraphError, getSharePointSiteId, getUserDisplayName, graphGet, graphGet
  */
 
 export const MILEAGE_ROOT = ['EMME', 'PAYROLL & MILEAGE', 'Mileage'];
-export const SCHEDULE_ROOT = ['EMME', 'LEADERSHIP TEAM', 'EMME Processes', 'Referral Process', 'Provider Schedules'];
-export const RS_OBSERVATION_ROOT = ['EMME', 'LEADERSHIP TEAM', 'EMME Processes', 'RS_Observation Process'];
+// The leadership files now sit at the top of the Documents library on the Emme team site (no "EMME" folder above them).
+export const SCHEDULE_ROOT = ['LEADERSHIP TEAM', 'EMME Processes', 'Referral Process', 'Provider Schedules'];
+export const RS_OBSERVATION_ROOT = ['LEADERSHIP TEAM', 'EMME Processes', 'RS_Observation Process'];
 const MARKER = 'emme-provider.json';
 
 export type FoundProviderFile = {
@@ -58,33 +59,44 @@ export function providerMatchScore(candidate: string, staffName: string, email: 
   return 0;
 }
 
-let librarySiteCache = '';
+/** Looser match for files named by first name ("Kelly Schedule.xlsx") or initials ("SB Schedule.xlsx"). */
+export function looseFileScore(candidate: string, staffName: string): number {
+  const label = labelOf(candidate);
+  const parts = normName(staffName).split(' ').filter(Boolean);
+  if (!label || !parts.length) return 0;
+  const first = parts[0];
+  const last = parts.length > 1 ? parts[parts.length - 1] : '';
+  if (label === first) return 85;
+  // Initials fit less well than the first name, so "Sam Schedule" wins over "SB Schedule" for Sam B.
+  if (last && (label === first + last[0] || label === first[0] + last[0])) return 80;
+  return 0;
+}
+
+/**
+ * When the MILEAGE_FOLDER_URL setting holds a sharing link to the Mileage folder, the folder's real place is
+ * read from SharePoint and used in place of the fixed path above. The answer is kept for ten minutes.
+ */
+let mileageResolvedAt = 0;
+export async function resolveMileageRoot(): Promise<string[]> {
+  const url = String(process.env.MILEAGE_FOLDER_URL || '').trim();
+  if (!url || !graphIsConfigured() || Date.now() - mileageResolvedAt < 10 * 60 * 1000) return MILEAGE_ROOT;
+  try {
+    const id = 'u!' + Buffer.from(url, 'utf8').toString('base64').replace(/=+$/g, '').replace(/\//g, '_').replace(/\+/g, '-');
+    const item = await graphGet('/shares/' + encodeURIComponent(id) + '/driveItem?$select=name,parentReference');
+    const parent = String((item && item.parentReference && item.parentReference.path) || '');
+    const match = parent.match(/root:(.*)$/);
+    if (match && item && item.name) {
+      const segments = match[1].split('/').filter(Boolean).map(function (part) { return decodeURIComponent(part); }).concat([String(item.name)]);
+      MILEAGE_ROOT.splice(0, MILEAGE_ROOT.length, ...segments);
+      mileageResolvedAt = Date.now();
+    }
+  } catch (_) { /* keep the folder path that is already set */ }
+  return MILEAGE_ROOT;
+}
 
 async function librarySiteId(): Promise<string> {
-  if (librarySiteCache) return librarySiteCache;
-  const tries: string[] = [];
-  try {
-    const personal = await graphGet('/sites/emmeco031-my.sharepoint.com:/personal/jenriat_emmeco_org?$select=id');
-    if (personal && personal.id) tries.push(String(personal.id));
-  } catch (_) { /* the configured site is the fallback */ }
-  try {
-    const configured = await getSharePointSiteId();
-    if (tries.indexOf(configured) === -1) tries.push(configured);
-  } catch (_) { /* the personal library may still be reachable */ }
-  if (!tries.length) throw new GraphError(503, 'SharePoint is not configured.');
-  const folder = MILEAGE_ROOT.map(encodeURIComponent).join('/');
-  for (let i = 0; i < tries.length; i++) {
-    try {
-      await graphGet('/sites/' + tries[i] + '/drive/root:/' + folder + ':/children?$select=name&$top=1');
-      librarySiteCache = tries[i];
-      return librarySiteCache;
-    } catch (err) {
-      if (err instanceof GraphError && (err.status === 401 || err.status === 403 || err.status === 404)) continue;
-      throw err;
-    }
-  }
-  librarySiteCache = tries[0];
-  return librarySiteCache;
+  await resolveMileageRoot();
+  return siteHoldingFolder(MILEAGE_ROOT, 'SharePoint is not configured.');
 }
 
 function drivePath(segments: string[]): string {
@@ -160,17 +172,22 @@ export async function findExistingProviderFile(root: string[], email: string, di
     const segments = fileName ? root.concat([bestFolder, fileName]) : root.concat([bestFolder]);
     return { folder: bestFolder, fileName, path: '/' + segments.join('/'), matchedBy };
   }
-  const rootBooks = entries.filter(function (item) { return !item.isFolder; });
+  const rootBooks = entries.filter(function (item) { return !item.isFolder && /\.xlsx$/i.test(item.name) && item.name.indexOf('~$') !== 0; });
   let bestFile = '';
   let fileScore = 0;
+  let tied = false;
   rootBooks.forEach(function (item) {
-    const score = providerMatchScore(item.name, displayName, providerEmail);
+    const score = Math.max(providerMatchScore(item.name, displayName, providerEmail), looseFileScore(item.name, displayName));
     if (score > fileScore) {
       fileScore = score;
       bestFile = item.name;
+      tied = false;
+    } else if (score === fileScore && score > 0) {
+      tied = true;
     }
   });
-  if (!bestFile || fileScore < 90 || !/\.xlsx$/i.test(bestFile)) return null;
+  // Files named only by first name ("Kelly Schedule.xlsx") count, but only when exactly one file fits.
+  if (!bestFile || fileScore < 80 || (fileScore < 90 && tied) || !/\.xlsx$/i.test(bestFile)) return null;
   return {
     folder: '',
     fileName: bestFile,
@@ -190,6 +207,7 @@ export async function searchProviderLibraries(email: string, displayName: string
   let name = String(displayName || '').trim();
   if (!name && graphIsConfigured()) name = await getUserDisplayName(providerEmail);
   if (!name) name = providerEmail;
+  await resolveMileageRoot();
   const mileage = await findExistingProviderFile(MILEAGE_ROOT, providerEmail, name, 'mileage');
   const schedule = await findExistingProviderFile(SCHEDULE_ROOT, providerEmail, name, 'schedule');
   return { email: providerEmail, name, mileage, schedule };
@@ -211,7 +229,7 @@ function assertFolderSegment(segment: string): string {
   return name;
 }
 
-let observationSiteCache = '';
+let observationSiteCache = { id: '', expires: 0 };
 
 async function folderOnSite(siteId: string, segments: string[]): Promise<{ webUrl: string } | null> {
   try {
@@ -227,26 +245,19 @@ async function folderOnSite(siteId: string, segments: string[]): Promise<{ webUr
 /**
  * Reflective Supervision files live in
  * EMME/LEADERSHIP TEAM/EMME Processes/RS_Observation Process.
- * The personal library is checked first, then the site already used for mileage.
+ * The shared Emme site is checked first, then the legacy personal library.
  */
 async function observationSiteId(): Promise<string> {
-  if (observationSiteCache) return observationSiteCache;
-  const tries: string[] = [];
-  try {
-    const personal = await graphGet('/sites/emmeco031-my.sharepoint.com:/personal/jenriat_emmeco_org?$select=id');
-    if (personal && personal.id) tries.push(String(personal.id));
-  } catch (_) { /* the mileage library site is the fallback */ }
-  try {
-    const known = await librarySiteId();
-    if (tries.indexOf(known) === -1) tries.push(known);
-  } catch (_) { /* the personal library may still contain the folder */ }
+  if (observationSiteCache.id && observationSiteCache.expires > Date.now()) return observationSiteCache.id;
+  const tries = await candidateSiteIds();
   let last: unknown = null;
   for (let i = 0; i < tries.length; i++) {
     try {
       const found = await folderOnSite(tries[i], RS_OBSERVATION_ROOT);
       if (found) {
-        observationSiteCache = tries[i];
-        return observationSiteCache;
+        // Remembered for a few minutes only, so a moved folder is found again without a restart.
+        observationSiteCache = { id: tries[i], expires: Date.now() + 5 * 60 * 1000 };
+        return tries[i];
       }
     } catch (err) {
       last = err;

@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Reflective Supervision — Emme</title>
+  <link href="https://fonts.googleapis.com/css2?family=Comfortaa:wght@600;700&family=Inter:wght@400;600&display=swap" rel="stylesheet" />
+  <style>
+    :root { --green: #084339; --pink: #f8cacb; --pink-dark: #dd9fa3; --yellow: #ffca34; --blue: #38b4fe; --muted: rgba(8, 67, 57, 0.62); --line: rgba(8, 67, 57, 0.12); }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Inter, "Segoe UI", sans-serif; color: var(--green); background: #fef7fc; }
+    header { background: var(--green); color: #fff; padding: 0.9rem 1.2rem; display: flex; justify-content: space-between; gap: 1rem; align-items: center; }
+    header a { color: #fff; }
+    h1, h2, h3 { font-family: Comfortaa, cursive; color: var(--green); }
+    main { max-width: 72rem; margin: 0 auto; padding: 1.2rem; }
+    .lede, .note { color: var(--muted); }
+    .error { color: #8a3040; font-weight: 600; }
+    .rs-tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.7rem 0 0.9rem; }
+    .rs-tab { font-family: Comfortaa, cursive; font-weight: 700; border: 0; border-radius: 999px; padding: 0.45rem 0.95rem; background: rgba(8, 67, 57, 0.07); color: var(--green); }
+    .rs-tab--yellow.is-on { background: var(--yellow); }
+    .rs-tab--pink.is-on { background: var(--pink); }
+    .rs-tab--green.is-on { background: var(--green); color: #fff; }
+    .rs-band { border-radius: 1rem; padding: 0.9rem 1rem 1rem; margin: 0.7rem 0; }
+    .rs-band--yellow { background: rgba(255, 202, 52, 0.18); }
+    .rs-band--pink { background: rgba(248, 202, 203, 0.35); }
+    .rs-band--green { background: rgba(8, 67, 57, 0.07); }
+    .rs-band--blue { background: rgba(56, 180, 254, 0.16); }
+    .rs-band > h2, .rs-band > h3 { display: inline-block; margin: 0 0 0.7rem; padding: 0.25rem 0.75rem; border-radius: 999px; font-size: 0.95rem; }
+    .rs-band--yellow > h2, .rs-band--yellow > h3 { background: var(--yellow); }
+    .rs-band--pink > h2, .rs-band--pink > h3 { background: var(--pink); }
+    .rs-band--green > h2, .rs-band--green > h3 { background: var(--green); color: #fff; }
+    .rs-band--blue > h2, .rs-band--blue > h3 { background: var(--blue); color: #fff; }
+    .rs-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; }
+    .rs-card { background: #fff; border-radius: 1rem; box-shadow: 0 2px 8px rgba(8, 67, 57, 0.07); border-left: 4px solid var(--green); padding: 0.75rem 0.85rem; min-width: 0; }
+    .rs-card--yellow { border-left-color: var(--yellow); }
+    .rs-card--pink { border-left-color: var(--pink-dark); }
+    .rs-card h3, .rs-pick { font-size: 0.95rem; line-height: 1.25; margin: 0; }
+    .rs-pick { display: block; width: 100%; background: transparent; color: var(--green); border: 0; border-radius: 0; padding: 0; font-family: Comfortaa, cursive; font-weight: 700; text-align: left; }
+    .rs-card p { margin: 0.3rem 0 0.45rem; color: var(--muted); font-size: 0.9rem; }
+    .rs-chosen { outline: 2px solid var(--yellow); box-shadow: 0 2px 12px rgba(8, 67, 57, 0.12); }
+    .rs-line { display: flex; gap: 0.4rem; }
+    .rs-line label { font-size: 0.72rem; }
+    .rs-line input { min-height: 0; margin-top: 0.15rem; padding: 0.3rem 0.4rem; }
+    .rs-sessions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.2rem 0 0.6rem; }
+    .rs-sessions button { background: #fff; color: var(--green); border: 1px solid var(--line); }
+    .rs-sessions .is-on { background: var(--green); color: #fff; }
+    .rs-band textarea { min-height: 2.6rem; background: #fff; }
+    label { display: grid; gap: 0.25rem; font-size: 0.85rem; font-weight: 600; margin: 0.45rem 0; }
+    textarea, input, select { font: inherit; border: 1px solid #e8d5e6; border-radius: 0.5rem; padding: 0.45rem 0.6rem; width: 100%; }
+    .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: end; margin: 0.6rem 0; }
+    button.solid, .btn { border: 0; border-radius: 999px; padding: 0.45rem 0.9rem; font-weight: 600; cursor: pointer; background: var(--green); color: #fff; }
+    button.pink { background: var(--pink-dark); color: var(--green); }
+    ul { padding-left: 1.1rem; }
+    @media (max-width: 800px) { .rs-cards { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Emme</strong>
+    <a href="index.html">Back to the dashboard</a>
+  </header>
+  <main>
+    <h1>Reflective Supervision</h1>
+    <p class="lede">This is your reflective supervision growth map with Kelly Fitzpatrick. You and an administrator edit the same copy. It saves as you type, and a read-only copy updates in your SharePoint folder. Email reminders come from Kelly. The calendar and the email only get the time, not what you write here. People outside Emme do not see this.</p>
+    <p id="standing" class="note"></p>
+    <p id="notice" class="note"></p>
+    <p id="error" class="error"></p>
+    <p id="loading" class="note">Loading your growth map…</p>
+    <div id="map"></div>
+    <section class="rs-band rs-band--blue">
+      <h2>Your client visits</h2>
+      <p class="note">The next 14 days from your saved schedule and Outlook, so a reflective supervision time is not put on top of a visit.</p>
+      <div id="sessions"></div>
+    </section>
+    <section class="rs-band rs-band--green">
+      <h2>Reflective supervision times</h2>
+      <div id="appointments"></div>
+    </section>
+  </main>
+  <script>
+(function () {
+  var state = { map: null, base: '', dirty: false, me: '', timer: 0, saving: false, latest: null, sessionId: '', sheet: 'foundations' };
+  function notice(text) { document.getElementById('notice').textContent = text || ''; }
+  function error(text) { document.getElementById('error').textContent = text || ''; }
+
+  function api(path, options) {
+    return fetch(path, {
+      method: (options && options.method) || 'GET',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: options && options.body ? JSON.stringify(options.body) : undefined
+    }).then(function (res) {
+      return res.text().then(function (text) {
+        var data = {};
+        if (text) { try { data = JSON.parse(text); } catch (_) { data = {}; } }
+        if (!res.ok) throw new Error(data.error || 'Request failed');
+        return data;
+      });
+    });
+  }
+
+  function topicCard(topic, tone, session) {
+    var picked = topic.foundation && session.foundationId === topic.id;
+    var html = '<article class="rs-card rs-card--' + tone + (picked ? ' rs-chosen' : '') + '">';
+    if (topic.foundation) html += '<button type="button" class="rs-pick" data-foundation="' + topic.id + '">(F) ' + escapeHtml(topic.title) + '</button>';
+    else html += '<h3>' + escapeHtml(topic.title) + '</h3>';
+    html += '<p>' + escapeHtml(topic.prompt) + '</p><div class="rs-line">';
+    ['e', 'p', 'r'].forEach(function (key) {
+      html += '<label>' + key.toUpperCase() + '<input data-topic="' + topic.id + '" data-key="' + key + '" value="' + escapeHtml(topic[key]) + '" /></label>';
+    });
+    return html + '</div></article>';
+  }
+
+  function draw() {
+    var map = state.map;
+    var root = document.getElementById('map');
+    if (!map) { root.innerHTML = ''; return; }
+    var html = '<div class="rs-sheet"><h2>Our Reflective Practice Growth Map</h2>';
+    html += '<p class="note">Choose one (F) for this session. That title is the foundation, and the question under it is the one you work on. The other boxes can stay blank. E is explored, P is practiced, R is revisited.</p>';
+    var session = map.meetings.filter(function (meeting) { return meeting.id === state.sessionId; })[0] || map.meetings[0];
+    if (!session) { root.innerHTML = ''; return; }
+    var chosen = map.topics.filter(function (topic) { return topic.id === session.foundationId; })[0];
+    if (chosen) html += '<p class="note"><strong>(F) ' + escapeHtml(chosen.title) + '.</strong> ' + escapeHtml(chosen.prompt) + '</p>';
+    html += '<div class="rs-tabs">';
+    html += '<button type="button" class="rs-tab rs-tab--yellow' + (state.sheet === 'foundations' ? ' is-on' : '') + '" data-sheet="foundations">Foundations</button>';
+    html += '<button type="button" class="rs-tab rs-tab--pink' + (state.sheet === 'topics' ? ' is-on' : '') + '" data-sheet="topics">Other topics</button>';
+    html += '<button type="button" class="rs-tab rs-tab--green' + (state.sheet === 'session' ? ' is-on' : '') + '" data-sheet="session">This session</button>';
+    html += '</div>';
+    if (state.sheet === 'foundations') {
+      html += '<section class="rs-band rs-band--yellow"><h3>Foundations — choose one (F)</h3><div class="rs-cards">';
+      map.topics.filter(function (topic) { return topic.foundation; }).forEach(function (topic) { html += topicCard(topic, 'yellow', session); });
+      html += '</div></section>';
+    } else if (state.sheet === 'topics') {
+      html += '<section class="rs-band rs-band--pink"><h3>Topics that follow you</h3><div class="rs-cards">';
+      map.topics.filter(function (topic) { return !topic.foundation; }).forEach(function (topic) { html += topicCard(topic, 'pink', session); });
+      html += '</div></section>';
+    } else {
+      html += '<div class="rs-sessions">';
+      map.meetings.forEach(function (meeting, index) {
+        html += '<button type="button" class="' + (meeting.id === session.id ? 'is-on' : '') + '" data-session="' + meeting.id + '">Session ' + (index + 1) + (meeting.date ? ' · ' + escapeHtml(meeting.date) : '') + '</button>';
+      });
+      html += '<button type="button" id="add-meeting">Add a session</button></div>';
+      html += '<section class="rs-band rs-band--yellow"><h3>Discuss together at the start</h3><p class="note">Written responses are optional here.</p>';
+      html += '<label>Meeting date<input type="date" data-meeting="' + session.id + '" data-key="date" value="' + escapeHtml(session.date || '') + '" /></label>';
+      [['update', 'A brief update: what I tried since last time, and what got in the way'], ['background', 'Background: family priorities, who lives in the family, what you already tried']].forEach(function (field) {
+        html += '<label>' + escapeHtml(field[1]) + '<textarea rows="2" data-meeting="' + session.id + '" data-key="' + field[0] + '">' + escapeHtml(session[field[0]] || '') + '</textarea></label>';
+      });
+      html += '</section><section class="rs-band rs-band--pink"><h3>Prepare for our RS</h3><p class="note">Jot a few notes before the meeting.</p>';
+      [['clip', 'Clip timestamp'], ['questions', 'My questions and reflections']].forEach(function (field) {
+        html += '<label>' + escapeHtml(field[1]) + '<textarea rows="2" data-meeting="' + session.id + '" data-key="' + field[0] + '">' + escapeHtml(session[field[0]] || '') + '</textarea></label>';
+      });
+      html += '</section><section class="rs-band rs-band--green"><h3>Closing notes</h3>';
+      [['noticed', 'Something I noticed or better understood'], ['action', 'One action I will try, and why'], ['observe', 'What I will observe or ask the family'], ['revisit', 'When will we revisit this?'], ['growthDates', 'Growth map dates to add']].forEach(function (field) {
+        html += '<label>' + escapeHtml(field[1]) + '<input data-meeting="' + session.id + '" data-key="' + field[0] + '" value="' + escapeHtml(session[field[0]] || '') + '" /></label>';
+      });
+      html += '</section>';
+    }
+    html += '</div>';
+    html += '<p class="row"><button type="button" class="solid pink" id="pdf">Download PDF</button>';
+    html += '<button type="button" class="solid" id="copy">Save read-only copy in SharePoint</button></p>';
+    root.innerHTML = html;
+    root.querySelectorAll('textarea, input').forEach(function (el) {
+      el.addEventListener('input', onEdit);
+    });
+    root.querySelectorAll('[data-foundation]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        session.foundationId = el.getAttribute('data-foundation');
+        state.latest = state.map;
+        state.dirty = true;
+        draw();
+        scheduleSave();
+      });
+    });
+    root.querySelectorAll('[data-session]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        state.sessionId = el.getAttribute('data-session');
+        draw();
+      });
+    });
+    root.querySelectorAll('[data-sheet]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        state.sheet = el.getAttribute('data-sheet');
+        draw();
+      });
+    });
+    var addMeeting = document.getElementById('add-meeting');
+    if (addMeeting) addMeeting.addEventListener('click', function () {
+      var id = 'm-' + Math.random().toString(16).slice(2, 10);
+      state.map.meetings.push({ id: id, date: '', foundationId: '', update: '', background: '', clip: '', questions: '', noticed: '', action: '', observe: '', revisit: '', growthDates: '' });
+      state.sessionId = id;
+      state.sheet = 'session';
+      state.latest = state.map;
+      state.dirty = true;
+      draw();
+      scheduleSave();
+    });
+    document.getElementById('pdf').addEventListener('click', downloadPdf);
+    document.getElementById('copy').addEventListener('click', saveCopy);
+  }
+
+  function escapeHtml(value) {
+    return String(value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function onEdit(event) {
+    var el = event.target;
+    var topicId = el.getAttribute('data-topic');
+    var meetingId = el.getAttribute('data-meeting');
+    var key = el.getAttribute('data-key');
+    if (topicId) {
+      state.map.topics.forEach(function (topic) { if (topic.id === topicId) topic[key] = el.value; });
+    }
+    if (meetingId) {
+      state.map.meetings.forEach(function (meeting) { if (meeting.id === meetingId) meeting[key] = el.value; });
+    }
+    state.latest = state.map;
+    state.dirty = true;
+    notice('Saving…');
+    scheduleSave();
+  }
+
+  function scheduleSave() {
+    if (state.timer) window.clearTimeout(state.timer);
+    state.timer = window.setTimeout(flush, 900);
+  }
+
+  function flush() {
+    if (!state.latest || state.saving) {
+      if (state.dirty) state.timer = window.setTimeout(flush, 400);
+      return;
+    }
+    state.saving = true;
+    var sent = state.latest;
+    api('/api/reflective-supervision?part=map', { method: 'PUT', body: { baseUpdatedAt: state.base, map: sent } })
+      .then(function (data) {
+        state.saving = false;
+        state.base = data.map.updatedAt || '';
+        if (state.latest !== sent) { flush(); return; }
+        state.map = data.map;
+        state.latest = data.map;
+        state.dirty = false;
+        notice('Saved. You and your administrator are looking at the same map.');
+        error('');
+      })
+      .catch(function (err) {
+        state.saving = false;
+        error(err.message);
+        notice('');
+      });
+  }
+
+  function downloadPdf() {
+    fetch('/api/reflective-supervision?part=pdf', { credentials: 'include' }).then(function (res) {
+      if (!res.ok) return res.json().then(function (data) { throw new Error(data.error || 'The PDF could not be made.'); });
+      return res.blob();
+    }).then(function (blob) {
+      var url = URL.createObjectURL(blob);
+      var link = document.createElement('a');
+      link.href = url;
+      link.download = (state.map && state.map.name ? state.map.name : 'Provider') + ' - Reflective Supervision.pdf';
+      link.click();
+      URL.revokeObjectURL(url);
+    }).catch(function (err) { error(err.message); });
+  }
+
+  function saveCopy() {
+    notice('Saving the read-only copy to SharePoint…');
+    api('/api/reflective-supervision?part=copy', { method: 'POST', body: {} }).then(function (data) {
+      if (data.copy && data.copy.ok) notice('Saved a read-only PDF in SharePoint: ' + data.copy.path);
+      else error((data.copy && data.copy.error) || 'The SharePoint copy was not saved.');
+    }).catch(function (err) { error(err.message); });
+  }
+
+  function loadMap(quiet) {
+    api('/api/reflective-supervision?part=map').then(function (data) {
+      if (!data || !data.map) throw new Error('Sign in with your Emme account to open your growth map.');
+      document.getElementById('loading').textContent = '';
+      state.me = data.me || '';
+      if (quiet && data.map.updatedAt === state.base) return;
+      if (state.dirty && quiet) {
+        notice('An administrator saved this map. Reload the page before you keep typing.');
+        return;
+      }
+      state.map = data.map;
+      state.latest = data.map;
+      state.base = data.map.updatedAt || '';
+      state.dirty = false;
+      draw();
+    }).catch(function (err) {
+      document.getElementById('loading').textContent = '';
+      error(err.message);
+    });
+  }
+
+  function loadSide() {
+    api('/api/reflective-supervision?part=sessions').then(function (data) {
+      var html = '';
+      (data.visits || []).forEach(function (visit) {
+        html += '<li>' + escapeHtml(visit.day + ', ' + visit.date + ' ' + visit.time + ' — ' + visit.label) + '</li>';
+      });
+      if (!html) html = '<li>No booked client visits were found on your saved schedule.</li>';
+      if (data.outlookError) html += '<li>Outlook: ' + escapeHtml(data.outlookError) + '</li>';
+      (data.outlook || []).forEach(function (event) {
+        html += '<li>' + escapeHtml(String(event.start || '').replace('T', ' ') + ' — ' + (event.subject || 'Busy')) + '</li>';
+      });
+      document.getElementById('sessions').innerHTML = '<ul>' + html + '</ul>';
+    }).catch(function () {});
+    api('/api/reflective-supervision?part=appointments').then(drawAppointments).catch(function () {});
+  }
+
+  function drawAppointments(data) {
+    var standing = document.getElementById('standing');
+    if (standing) standing.textContent = data.standing && data.standing.label ? data.standing.label : '';
+    var items = data.appointments || [];
+    if (!items.length) {
+      document.getElementById('appointments').innerHTML = '<p class="note">No reflective supervision times yet. An administrator proposes one from the Reflective Supervision tile.</p>';
+      return;
+    }
+    var html = '<ul>';
+    items.forEach(function (item) {
+      html += '<li><strong>' + escapeHtml(String(item.start || '').replace('T', ' at ')) + '</strong> — ' + escapeHtml(label(item.status));
+      if (item.suggestedStart) html += ' Suggested: ' + escapeHtml(String(item.suggestedStart).replace('T', ' at '));
+      html += '<span class="row">';
+      if (item.status === 'proposed') {
+        html += '<button type="button" data-act="accept" data-id="' + item.id + '">Accept</button>';
+        html += '<button type="button" class="ghost" data-act="decline" data-id="' + item.id + '">Decline</button>';
+      }
+      if (item.status === 'proposed' || item.status === 'suggested') {
+        html += '<button type="button" class="ghost" data-act="suggest" data-id="' + item.id + '">Suggest another time</button>';
+      }
+      html += '</span></li>';
+    });
+    html += '</ul><div class="row" id="suggest-row" hidden><label>Start<input type="datetime-local" id="suggest-start" /></label><label>End<input type="datetime-local" id="suggest-end" /></label><button type="button" class="pink" id="suggest-send">Send suggestion</button></div>';
+    var box = document.getElementById('appointments');
+    box.innerHTML = html;
+    box.querySelectorAll('button[data-act]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        var act = button.getAttribute('data-act');
+        var id = button.getAttribute('data-id');
+        if (act === 'suggest') {
+          document.getElementById('suggest-row').hidden = false;
+          document.getElementById('suggest-send').setAttribute('data-id', id);
+          return;
+        }
+        respond(act, id);
+      });
+    });
+    var send = document.getElementById('suggest-send');
+    if (send) send.addEventListener('click', function () {
+      respond('suggest', send.getAttribute('data-id'), document.getElementById('suggest-start').value, document.getElementById('suggest-end').value);
+    });
+  }
+
+  function label(status) {
+    if (status === 'proposed') return 'Waiting for you';
+    if (status === 'suggested') return 'You suggested another time';
+    if (status === 'accepted') return 'Accepted. Not on both calendars yet';
+    if (status === 'confirmed') return 'On both calendars';
+    if (status === 'declined') return 'Declined';
+    if (status === 'withdrawn') return 'Withdrawn';
+    return status;
+  }
+
+  function respond(action, id, start, end) {
+    api('/api/reflective-supervision?part=appointments', {
+      method: 'POST',
+      body: { action: action, id: id, start: start || '', end: end || '' }
+    }).then(function (data) {
+      notice([data.mailWarning, data.calendarWarning].filter(Boolean).join(' ') || 'Saved.');
+      error('');
+      loadSide();
+    }).catch(function (err) { error(err.message); });
+  }
+
+  loadMap(false);
+  loadSide();
+  window.setInterval(function () { if (!state.dirty) loadMap(true); }, 8000);
+})();
+  </script>
+</body>
+</html>

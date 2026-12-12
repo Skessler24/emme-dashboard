@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -12,6 +12,9 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
   <script src="https://unpkg.com/lucide@latest" defer></script>
+  <script src="schedule-merge.js"></script>
+  <script src="client-import.js"></script>
+  <script src="schedule-import.js"></script>
   <style>
     :root {
       --green: #084339;
@@ -163,6 +166,7 @@
     }
     .status--full { background: #f8cacb; color: #7a2f38; }
     .status--open4 { background: #d4edda; color: #1e5c33; }
+    .status--open3 { background: #e6f0b8; color: #4a5a12; }
     .status--open2, .status--open1 { background: #ffe8a3; color: #6b4e00; }
     .status--progress { background: #ffd0a8; color: #7a3d00; }
     .status--lunch { background: #cfe8f5; color: #1a4d66; }
@@ -210,8 +214,6 @@
     .slot-actions { display: flex; gap: 0.2rem; opacity: 0.35; }
     tr:hover .slot-actions { opacity: 1; }
     .col-drag { width: 2rem; text-align: center; }
-    .col-date { width: 11rem; min-width: 10.5rem; }
-    .cell-input--date { font-size: 0.95rem; font-weight: 600; letter-spacing: 0.01em; }
     .drag-handle {
       display: inline-flex; align-items: center; justify-content: center;
       width: 1.55rem; height: 1.55rem; border-radius: 0.35rem;
@@ -238,6 +240,7 @@
     .client-grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+      align-items: start;
       gap: 1rem;
     }
     .client-card {
@@ -294,16 +297,6 @@
     .client-miles input[data-client-note] { width: auto; flex: 1; min-width: 8rem; }
     .client-miles__hint { margin: 0; font-size: 0.75rem; color: var(--muted); }
     .client-card__travel h4 { margin: 0; font-size: 0.78rem; color: var(--green); }
-    .zone-pill {
-      display: inline-flex; align-items: center; gap: 0.35rem;
-      border-radius: 999px; padding: 0.28rem 0.7rem;
-      font-size: 0.75rem; font-weight: 700; line-height: 1.3;
-    }
-    .zone-pill--ok { background: #d4edda; color: #1e5c33; }
-    .zone-pill--warn { background: #ffe8a3; color: #6b4e00; }
-    .zone-pill--danger { background: #f8cacb; color: #7a2f38; }
-    .zone-pill--muted { background: #f0e8ef; color: var(--muted); }
-    .client-miles input[data-client-address] { width: auto; flex: 1; min-width: 12rem; }
     .info-row {
       display: grid; grid-template-columns: 7.5rem 1fr auto; gap: 0.4rem;
       align-items: start; font-size: 0.84rem;
@@ -384,6 +377,7 @@
 
     .cell-select.status-tint--full { background: #f8cacb; }
     .cell-select.status-tint--open4 { background: #d4edda; }
+    .cell-select.status-tint--open3 { background: #e6f0b8; }
     .cell-select.status-tint--open2,
     .cell-select.status-tint--open1 { background: #ffe8a3; }
     .cell-select.status-tint--progress { background: #ffd0a8; }
@@ -402,15 +396,18 @@
       Emme <span>/ Schedule &amp; Caseload</span>
     </a>
     <span id="js-signed-in" style="margin-right:auto;margin-left:0.35rem;font-size:0.85rem;opacity:0.9"></span>
+    <select id="js-provider-pick" class="is-hidden" title="Admins: open a provider's schedule" aria-label="Open a provider's schedule" style="max-width:15rem;padding:0.3rem 0.4rem;border-radius:6px"></select>
     <div class="topbar__actions">
       <span class="sync-pill" id="js-sync-pill" title="Sync status">
         <span class="sync-dot" aria-hidden="true"></span>
         <span id="js-sync-label">Loading…</span>
       </span>
-      <button type="button" class="btn btn--ghost" id="js-spreadsheet" title="Save the spreadsheet to your OneDrive">Spreadsheet</button>
-      <button type="button" class="btn btn--ghost" id="js-pdf" title="Save a PDF to your OneDrive">PDF</button>
+      <button type="button" class="btn btn--ghost" id="js-save-now" title="Save your schedule right now and update the SharePoint spreadsheet">Save now</button>
+      <button type="button" class="btn btn--ghost" id="js-spreadsheet" title="Download the spreadsheet to your computer and save a copy to your OneDrive">Spreadsheet</button>
+      <button type="button" class="btn btn--ghost" id="js-pdf" title="Download a PDF to your computer and save a copy to your OneDrive">PDF</button>
       <button type="button" class="btn btn--ghost" id="js-share" title="Share a link with your bosses">Share</button>
-      <button type="button" class="btn btn--ghost" id="js-import" title="Import clients from a spreadsheet, PDF, Word doc, or text file">Import</button>
+      <button type="button" class="btn btn--ghost" id="js-import" title="Import a schedule or a client list from any file: spreadsheet, PDF, Word doc, web page, picture, contact file, or text. It reads the days, times, statuses and names wherever they are; it does not need a set layout.">Import</button>
+      <button type="button" class="btn btn--ghost" id="js-import-folder" title="Bring in the schedule workbook that is already in the Provider Schedules folder in SharePoint. The file is only read, never changed.">Import from folder</button>
       <input type="file" id="js-import-file" class="sr-only" multiple />
       <a class="btn btn--yellow" href="index.html">← Dashboard</a>
     </div>
@@ -480,6 +477,13 @@
 
   var userScope = '';
   var currentEmail = '';
+  /** Set when an admin has opened another provider's schedule from the drop-down. */
+  var viewingProvider = '';
+
+  function scheduleApi(path) {
+    if (!viewingProvider) return path;
+    return path + (path.indexOf('?') === -1 ? '?' : '&') + 'provider=' + encodeURIComponent(viewingProvider);
+  }
   function storageKey() { return 'emme_schedule_workspace_v1:' + userScope; }
   function layoutKey() { return 'emme_schedule_layout:' + userScope; }
   function boardKey() { return 'emme_schedule_board:' + userScope; }
@@ -490,6 +494,9 @@
     { value: '', label: '—', cls: 'blank' },
     { value: 'Full', label: 'Full', cls: 'full' },
     { value: 'Open 4x', label: 'Open 4x', cls: 'open4' },
+    { value: 'Open 3x (1,2,3)', label: 'Open 3x (1,2,3)', cls: 'open3' },
+    { value: 'Open 3x (2,3,4)', label: 'Open 3x (2,3,4)', cls: 'open3' },
+    { value: 'Open 3x (1,3,4)', label: 'Open 3x (1,3,4)', cls: 'open3' },
     { value: 'Open 2x (1&3)', label: 'Open 2x (1&3)', cls: 'open2' },
     { value: 'Open 2x (2&4)', label: 'Open 2x (2&4)', cls: 'open2' },
     { value: 'Open 1x (1)', label: 'Open 1x (1)', cls: 'open1' },
@@ -510,6 +517,8 @@
     clientQuery: '',
     saving: false,
     dirty: false,
+    rev: 0,
+    base: null,
     lastRemoteUpdatedAt: null,
     pollTimer: null,
     saveTimer: null,
@@ -609,7 +618,7 @@
     };
     days.forEach(function (day) {
       (starterTimes[day.name] || []).forEach(function (time) {
-        day.slots.push({ id: uid('slot'), time: time, status: '', notes: '', dob: '', parExpires: '', lastDay: '' });
+        day.slots.push({ id: uid('slot'), time: time, status: '', notes: '', lastDay: '' });
       });
     });
     return { id: uid('board'), name: name || 'Current Schedule', days: days };
@@ -632,6 +641,24 @@
     };
   }
 
+  /** Current Schedule is always the first tab, "Clients not in regular spot" the second, and any other boards follow in their own order. */
+  function orderBoards(boards) {
+    function rank(board) {
+      if (isIrregularBoard(board.name)) return 1;
+      return /current/i.test(String(board.name || '')) ? 0 : 2;
+    }
+    return boards.map(function (board, index) { return { board: board, index: index }; }).sort(function (a, b) {
+      return rank(a.board) - rank(b.board) || a.index - b.index;
+    }).map(function (entry) { return entry.board; });
+  }
+
+  function currentBoardId(workspace) {
+    var boards = (workspace && workspace.boards) || [];
+    var found = boards.filter(function (board) { return /current/i.test(String(board.name || '')) && !isIrregularBoard(board.name); })[0] ||
+      boards.filter(function (board) { return !isIrregularBoard(board.name); })[0] || boards[0];
+    return found ? found.id : '';
+  }
+
   function shapeWorkspace(workspace) {
     if (!workspace) return false;
     var boards = (workspace.boards || []).filter(function (board) { return !isSummerBoard(board.name); });
@@ -644,6 +671,9 @@
       irregular.days = [{ id: uid('day'), name: 'Clients', color: 'blue', slots: [] }];
       changed = true;
     }
+    var ordered = orderBoards(boards);
+    if (ordered.some(function (board, index) { return board !== boards[index]; })) changed = true;
+    boards = ordered;
     workspace.boards = boards;
     if (state.activeBoardId && !boards.some(function (board) { return board.id === state.activeBoardId; })) {
       state.activeBoardId = boards[0] ? boards[0].id : '';
@@ -706,7 +736,7 @@
   }
 
   async function loadCloud() {
-    var res = await fetch('/api/schedule', { credentials: 'include' });
+    var res = await fetch(scheduleApi('/api/schedule'), { credentials: 'include' });
     var data = await res.json().catch(function () { return {}; });
     if (res.status === 503 || data.configured === false) {
       return { configured: false };
@@ -715,35 +745,85 @@
     return { configured: true, workspace: data.workspace };
   }
 
-  async function saveCloud(workspace) {
-    var res = await fetch('/api/schedule', {
+  /** A brief hiccup when the page opens should not turn off saving to the server for the whole visit, so try a few times. */
+  async function loadCloudWithRetry() {
+    var waits = [0, 1500, 4000];
+    var lastError = null;
+    for (var i = 0; i < waits.length; i++) {
+      if (waits[i]) await new Promise(function (resolve) { setTimeout(resolve, waits[i]); });
+      try { return await loadCloud(); } catch (err) { lastError = err; }
+    }
+    throw lastError;
+  }
+
+  async function saveCloud(workspace, base) {
+    var res = await fetch(scheduleApi('/api/schedule'), {
       method: 'PUT',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspace: workspace })
+      body: JSON.stringify({ workspace: workspace, base: base || null })
     });
     var data = await res.json().catch(function () { return {}; });
     if (res.status === 503 || data.configured === false) {
       return { configured: false };
     }
     if (!res.ok) throw new Error(data.error || 'Could not save schedule');
-    return { configured: true, workspace: data.workspace, sharePoint: data.sharePoint, oneDrive: data.oneDrive };
+    return { configured: true, workspace: data.workspace, merged: !!data.merged, sharePoint: data.sharePoint, oneDrive: data.oneDrive };
+  }
+
+  function clone(value) { return JSON.parse(JSON.stringify(value)); }
+
+  function mergeAvailable() {
+    return window.ScheduleMerge && typeof window.ScheduleMerge.merge === 'function';
+  }
+
+  function focusSnapshot() {
+    var el = document.activeElement;
+    if (!el || !el.closest) return null;
+    var tr = el.closest('tr[data-slot]');
+    var field = el.getAttribute && el.getAttribute('data-field');
+    if (!tr || !field) return null;
+    var snap = { day: tr.getAttribute('data-day'), slot: tr.getAttribute('data-slot'), field: field };
+    try { snap.start = el.selectionStart; snap.end = el.selectionEnd; } catch (_) {}
+    return snap;
+  }
+
+  function restoreFocus(snap) {
+    if (!snap) return;
+    var tr = document.querySelector('tr[data-slot="' + snap.slot + '"]');
+    var el = tr && tr.querySelector('[data-field="' + snap.field + '"]');
+    if (!el) return;
+    el.focus();
+    try { if (snap.start != null) el.setSelectionRange(snap.start, snap.end); } catch (_) {}
+  }
+
+  function renderKeepingFocus() {
+    var snap = focusSnapshot();
+    renderAll();
+    restoreFocus(snap);
+  }
+
+  function adoptRemote(workspace) {
+    state.workspace = workspace;
+    state.base = clone(workspace);
+    state.lastRemoteUpdatedAt = workspace.updatedAt;
+    if (shapeWorkspace(state.workspace)) scheduleSave();
+    saveLocal(state.workspace);
+    renderKeepingFocus();
   }
 
   async function pollMeta() {
     if (!state.cloudConfigured || state.suppressPoll || state.dirty || state.saving) return;
+    var revAtStart = state.rev;
     try {
-      var res = await fetch('/api/schedule/meta', { credentials: 'include' });
+      var res = await fetch(scheduleApi('/api/schedule/meta'), { credentials: 'include' });
       var data = await res.json().catch(function () { return {}; });
       if (!res.ok || !data.configured) return;
       if (data.updatedAt && state.lastRemoteUpdatedAt && data.updatedAt !== state.lastRemoteUpdatedAt) {
         var loaded = await loadCloud();
+        if (state.dirty || state.saving || state.rev !== revAtStart) return;
         if (loaded.configured && loaded.workspace) {
-          state.workspace = loaded.workspace;
-          if (shapeWorkspace(state.workspace)) scheduleSave();
-          state.lastRemoteUpdatedAt = loaded.workspace.updatedAt;
-          saveLocal(state.workspace);
-          renderAll();
+          adoptRemote(loaded.workspace);
           setSyncLabel('Live · updated', 'live');
         }
       }
@@ -752,26 +832,72 @@
 
   function scheduleSave() {
     state.dirty = true;
+    state.rev++;
     setSyncLabel(state.cloudConfigured ? 'Saving…' : 'Saving on device…', state.cloudConfigured ? 'live' : 'local');
     clearTimeout(state.saveTimer);
     state.saveTimer = setTimeout(persist, SAVE_DEBOUNCE_MS);
   }
 
+  /** The Save now button: skips the short wait, saves, and says where the schedule went. */
+  async function saveNow() {
+    if (!state.workspace || !currentEmail) { toast('Sign in first.'); return; }
+    var button = document.getElementById('js-save-now');
+    button.disabled = true;
+    state.lastSaveReport = '';
+    try {
+      clearTimeout(state.saveTimer);
+      for (var wait = 0; state.saving && wait < 60; wait++) await new Promise(function (r) { setTimeout(r, 500); });
+      await persist();
+      toast(state.lastSaveReport || (state.cloudConfigured ? 'Saved.' : 'Saved on this device only. The online connection is not available.'));
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   async function persist() {
     if (!state.workspace || !currentEmail) return;
+    if (state.saving) {
+      clearTimeout(state.saveTimer);
+      state.saveTimer = setTimeout(persist, SAVE_DEBOUNCE_MS);
+      return;
+    }
     shapeWorkspace(state.workspace);
     state.saving = true;
     state.suppressPoll = true;
+    var revAtSave = state.rev;
     state.workspace.updatedAt = new Date().toISOString();
     saveLocal(state.workspace);
+    var failed = false;
     try {
       if (state.cloudConfigured) {
-        var result = await saveCloud(state.workspace);
+        var sent = clone(state.workspace);
+        var result = await saveCloud(sent, state.base);
         if (result.configured && result.workspace) {
-          state.workspace = result.workspace;
-          state.lastRemoteUpdatedAt = result.workspace.updatedAt;
+          var saved = result.workspace;
+          var changedByOthers = !window.ScheduleMerge || !window.ScheduleMerge.equal(
+            { boards: saved.boards, clients: saved.clients, dxCodes: saved.dxCodes },
+            { boards: sent.boards, clients: sent.clients, dxCodes: sent.dxCodes });
+          if (state.rev === revAtSave) {
+            state.workspace = clone(saved);
+          } else if (mergeAvailable()) {
+            var rebased = window.ScheduleMerge.merge(sent, state.workspace, saved);
+            rebased.version = saved.version;
+            rebased.updatedAt = saved.updatedAt;
+            rebased.ownerEmail = saved.ownerEmail;
+            state.workspace = rebased;
+          } else {
+            state.workspace.version = saved.version;
+            state.workspace.updatedAt = saved.updatedAt;
+          }
+          state.base = clone(saved);
+          state.lastRemoteUpdatedAt = saved.updatedAt;
           saveLocal(state.workspace);
+          if (changedByOthers) renderKeepingFocus();
           setSyncLabel(savedPlace(result), 'live');
+          var spError = result.sharePoint && result.sharePoint.error && !result.sharePoint.skipped ? String(result.sharePoint.error) : '';
+          state.lastSaveReport = saveReport(result);
+          document.getElementById('js-sync-pill').title = state.lastSaveReport;
+          if (spError && window.console) console.warn('SharePoint copy not updated:', spError);
         } else {
           state.cloudConfigured = false;
           setSyncLabel('Saved on this device', 'local');
@@ -779,13 +905,18 @@
       } else {
         setSyncLabel('Saved on this device', 'local');
       }
-      state.dirty = false;
+      if (state.rev === revAtSave) state.dirty = false;
     } catch (err) {
+      failed = true;
       setSyncLabel('Save failed — retrying', state.cloudConfigured ? 'live' : 'local');
       toast(err.message || 'Save failed');
     } finally {
       state.saving = false;
       setTimeout(function () { state.suppressPoll = false; }, 1200);
+    }
+    if (state.dirty) {
+      clearTimeout(state.saveTimer);
+      state.saveTimer = setTimeout(persist, failed ? 5000 : SAVE_DEBOUNCE_MS);
     }
   }
 
@@ -810,11 +941,13 @@
 
   function renderStatusSelect(value, attrs) {
     var cls = statusClass(value);
+    var known = STATUS_OPTIONS.some(function (s) { return s.value === value; });
+    var extra = !known && value ? '<option value="' + escapeAttr(value) + '" selected>' + escapeHtml(value) + '</option>' : '';
     return '<select class="cell-select status-tint--' + cls + '" ' + (attrs || '') + '>' +
       STATUS_OPTIONS.map(function (s) {
         return '<option value="' + escapeAttr(s.value) + '"' + (s.value === value ? ' selected' : '') + '>' +
           escapeHtml(s.label) + '</option>';
-      }).join('') + '</select>';
+      }).join('') + extra + '</select>';
   }
 
   function tintStatusSelect(el) {
@@ -894,45 +1027,6 @@
     return formatLooseDate(date);
   }
 
-  var IN_PERSON_ZONE_MILES = 5;
-
-  function milesNumber(value) {
-    var raw = Number(String(value == null ? '' : value).replace(/[^0-9.]/g, ''));
-    if (!Number.isFinite(raw) || raw < 0) return NaN;
-    return Math.round(raw * 10) / 10;
-  }
-
-  function zoneStatus(client) {
-    if (!client || !(client.inPerson === true || client.inPerson === 'true')) {
-      return { key: 'virtual', label: 'Virtual / not in person', tone: 'muted' };
-    }
-    var miles = milesNumber(client.milesPerTrip);
-    if (!Number.isFinite(miles) || miles <= 0) {
-      return { key: 'need-miles', label: 'Enter average miles to check the 5-mile in-person zone', tone: 'warn' };
-    }
-    if (miles <= IN_PERSON_ZONE_MILES) {
-      return { key: 'in-zone', label: 'Within the 5-mile in-person zone — eligible for mileage', tone: 'ok' };
-    }
-    if (client.mileageZoneApproved === true || client.mileageZoneApproved === 'true') {
-      return { key: 'approved', label: 'Outside the 5-mile zone — Jenny or SB approved this address', tone: 'ok' };
-    }
-    return {
-      key: 'outside',
-      label: 'Outside the 5-mile zone — cannot bill or approve unless Jenny or SB approves',
-      tone: 'danger'
-    };
-  }
-
-
-  function refreshZonePill(client) {
-    if (!client) return;
-    var pill = document.querySelector('[data-zone-pill="' + client.id + '"]');
-    if (!pill) return;
-    var zone = zoneStatus(client);
-    pill.className = 'zone-pill zone-pill--' + zone.tone + (client.inPerson ? '' : ' is-hidden');
-    pill.textContent = zone.label;
-  }
-
   function clientLastVisit(client) {
     if (!client) return '';
     var third = parseLooseDate(client.dob);
@@ -1010,17 +1104,14 @@
     var daysHtml = board.days.map(function (day) {
       var color = day.color === 'maroon' ? 'maroon' : 'blue';
       var rows = (day.slots || []).map(function (slot) {
-        var linked = findClientByName(slot.notes);
-        var dobText = (linked && linked.dob) || slot.dob || '';
-        var parText = (linked && linked.parExpires) || slot.parExpires || '';
         return '<tr data-day="' + day.id + '" data-slot="' + slot.id + '">' +
           dragHandleHtml() +
           '<td style="width:7.5rem"><input class="cell-input" data-field="time" value="' + escapeAttr(slot.time) + '" /></td>' +
           '<td style="width:11rem">' + renderStatusSelect(slot.status, 'data-field="status"') + '</td>' +
           '<td><input class="cell-input" data-field="notes" value="' + escapeAttr(slot.notes) + '" placeholder="Client / notes" />' +
             slotLinkedClientHtml(slot) + '</td>' +
-          '<td class="col-date"><input class="cell-input cell-input--date" data-field="dob" value="' + escapeAttr(dobText) + '" placeholder="MM/DD/YYYY" title="Date of birth from the linked client card" /></td>' +
-          '<td class="col-date"><input class="cell-input cell-input--date" data-field="parExpires" value="' + escapeAttr(parText) + '" placeholder="MM/DD/YYYY" title="PAR or Medicaid end date from the linked client card" /></td>' +
+          '<td style="width:8rem"><input class="cell-input" data-field="lastDay" value="' + escapeAttr(clientLastVisit(findClientByName(slot.notes)) || slot.lastDay) + '" placeholder="Turns 3 or PAR end" title="Date of last visit: the day this client turns 3, or the PAR or Medicaid end date, whichever comes first" /></td>' +
+          '<td><input class="cell-input" data-field="scheduleNotes" value="' + escapeAttr(slot.scheduleNotes || '') + '" placeholder="Schedule notes" /></td>' +
           '<td style="width:4.5rem"><div class="slot-actions">' +
             '<button type="button" class="btn btn--icon btn--soft" data-action="dup-slot" title="Duplicate"><i data-lucide="copy"></i></button>' +
             '<button type="button" class="btn btn--icon btn--danger" data-action="del-slot" title="Delete"><i data-lucide="trash-2"></i></button>' +
@@ -1032,13 +1123,14 @@
           '<span>' + escapeHtml(day.name) + '</span>' +
           '<div style="display:flex;gap:0.35rem">' +
             '<button type="button" class="btn btn--ghost btn--sm" data-action="add-slot-day" data-day="' + day.id + '">+ Slot</button>' +
+            '<button type="button" class="btn btn--ghost btn--sm" data-action="add-slots-day" data-day="' + day.id + '" title="Add 5 slots">+5</button>' +
             '<button type="button" class="btn btn--ghost btn--sm" data-action="rename-day" data-day="' + day.id + '" title="Rename day">Rename</button>' +
             '<button type="button" class="btn btn--ghost btn--sm" data-action="toggle-day-color" data-day="' + day.id + '" title="Toggle header color">Color</button>' +
             '<button type="button" class="btn btn--ghost btn--sm" data-action="del-day" data-day="' + day.id + '" title="Delete day">✕</button>' +
           '</div>' +
         '</header>' +
         '<table class="slot-table"><thead><tr>' +
-          '<th class="col-drag"></th><th>Time</th><th>Status</th><th>Notes</th><th>Date of birth</th><th>PAR expiration</th><th></th>' +
+          '<th class="col-drag"></th><th>Time</th><th>Status</th><th>Notes</th><th>Last visit</th><th>Schedule notes</th><th></th>' +
         '</tr></thead><tbody data-drop-day="' + day.id + '">' + rows + '</tbody></table></article>';
     }).join('');
 
@@ -1122,20 +1214,13 @@
             '<label><input type="checkbox" data-client-flag="virtualService" data-client="' + c.id + '"' + (c.virtualService ? ' checked' : '') + ' /> Virtual</label>' +
             '<label><input type="checkbox" data-client-flag="inPerson" data-client="' + c.id + '"' + (c.inPerson ? ' checked' : '') + ' /> In person</label>' +
           '</div>' +
-          '<label class="client-miles' + (c.inPerson ? '' : ' is-hidden') + '">Client address' +
-            '<input type="text" data-client-address="' + c.id + '" value="' + escapeAttr(c.address || '') + '" placeholder="Street, city, ZIP" />' +
-          '</label>' +
           '<label class="client-miles' + (c.inPerson ? '' : ' is-hidden') + '">Average miles per trip' +
             '<input type="number" min="0" max="400" step="0.1" inputmode="decimal" data-client-miles="' + c.id + '" value="' + escapeAttr(c.milesPerTrip || '') + '" />' +
           '</label>' +
           '<label class="client-miles' + (c.inPerson ? '' : ' is-hidden') + '">Form note' +
             '<input type="text" data-client-note="' + c.id + '" value="' + escapeAttr(c.mileagePurpose || '') + '" placeholder="Therapy session" />' +
           '</label>' +
-          (function () {
-            var zone = zoneStatus(c);
-            return '<p class="zone-pill zone-pill--' + zone.tone + (c.inPerson ? '' : ' is-hidden') + '" data-zone-pill="' + c.id + '">' + escapeHtml(zone.label) + '</p>';
-          })() +
-          '<p class="client-miles__hint' + (c.inPerson ? '' : ' is-hidden') + '">Use your SharePoint travel map. In-person visits stay within 5 miles of home unless Jenny or SB approves. A mileage row is added when Outlook and IntakeQ both show the visit.</p>' +
+          '<p class="client-miles__hint' + (c.inPerson ? '' : ' is-hidden') + '">Checked nightly. A row is added to your SharePoint mileage form when this visit is on your Outlook calendar and IntakeQ shows it happened.</p>' +
         '</div>' +
         '<div class="client-card__tasks">' +
           '<h4>Tasks to be completed</h4>' +
@@ -1197,6 +1282,15 @@
   }
   function escapeAttr(str) { return escapeHtml(str); }
 
+  function focusSlotTime(slotId) {
+    var tr = document.querySelector('tr[data-slot="' + slotId + '"]');
+    var input = tr && tr.querySelector('[data-field="time"]');
+    if (input) {
+      input.focus();
+      if (input.scrollIntoView) input.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
   function findSlot(dayId, slotId) {
     var board = activeBoard();
     if (!board) return null;
@@ -1216,6 +1310,8 @@
     var deleteBtn = document.getElementById('js-modal-delete');
     if (deleteBtn) deleteBtn.classList.toggle('is-hidden', mode !== 'edit-client');
     document.getElementById('js-modal').classList.remove('is-hidden');
+    var firstInput = document.querySelector('#js-modal-body input, #js-modal-body textarea');
+    if (firstInput) firstInput.focus();
   }
 
   function closeModal() {
@@ -1234,7 +1330,7 @@
       '<div class="field"><label>Parents</label><input id="m-parents" value="' + escapeAttr(c.parents || '') + '" /></div>' +
       '<div class="field"><label>Medicaid #</label><input id="m-medicaid" value="' + escapeAttr(c.medicaid || '') + '" /></div>' +
       '<div class="field"><label>PAR or Medicaid end date</label><input id="m-par" value="' + escapeAttr(c.parExpires || '') + '" placeholder="MM/DD/YYYY" /></div>' +
-      '<p class="client-miles__hint">Date of birth and PAR expiration show as separate columns on the schedule. Spots open when the child turns 3 or the PAR ends, whichever comes first.</p>' +
+      '<p class="client-miles__hint">The schedule’s Date of Last Visit uses the day this client turns 3, or this end date, whichever comes first.</p>' +
       '<div class="field-grid">' +
         '<div class="field"><label>Email</label><input id="m-email" type="email" value="' + escapeAttr(c.email || '') + '" /></div>' +
         '<div class="field"><label>Phone</label><input id="m-phone" value="' + escapeAttr(c.phone || '') + '" /></div>' +
@@ -1251,10 +1347,9 @@
         '<label class="check-line"><input type="checkbox" id="m-virtual"' + (c.virtualService ? ' checked' : '') + ' /> Virtual</label>' +
         '<label class="check-line"><input type="checkbox" id="m-inperson"' + (c.inPerson ? ' checked' : '') + ' /> In person</label>' +
       '</div></div>' +
-      '<div class="field"><label>Client address</label><input id="m-address" value="' + escapeAttr(c.address || '') + '" placeholder="Street, city, ZIP — check against your SharePoint map" /></div>' +
       '<div class="field"><label>Average miles per trip</label><input id="m-miles" inputmode="decimal" value="' + escapeAttr(c.milesPerTrip || '') + '" placeholder="12.5" /></div>' +
       '<div class="field"><label>Mileage form note</label><input id="m-note" value="' + escapeAttr(c.mileagePurpose || '') + '" placeholder="Therapy session" /></div>' +
-      '<p class="client-miles__hint">In-person visits stay within 5 miles of the provider’s home (see your SharePoint map). Trips beyond 5 miles need Jenny or SB approval before billing.</p>';
+      '<p class="client-miles__hint">For In person clients. The nightly check writes the average miles on your SharePoint form after Outlook and IntakeQ both show the visit.</p>';
   }
 
   function readClientForm() {
@@ -1275,7 +1370,6 @@
       noteFundingSource: val('m-funding'),
       virtualService: !!(document.getElementById('m-virtual') && document.getElementById('m-virtual').checked),
       inPerson: !!(document.getElementById('m-inperson') && document.getElementById('m-inperson').checked),
-      address: val('m-address'),
       milesPerTrip: val('m-miles'),
       mileagePurpose: val('m-note')
     };
@@ -1320,23 +1414,6 @@
         if (old) old.remove();
         var html = slotLinkedClientHtml(found.slot);
         if (html) cell.insertAdjacentHTML('beforeend', html);
-      }
-      var linked = findClientByName(found.slot.notes);
-      var dobInput = tr.querySelector('input[data-field="dob"]');
-      var parInput = tr.querySelector('input[data-field="parExpires"]');
-      if (linked && dobInput && !String(found.slot.dob || '').trim()) {
-        dobInput.value = linked.dob || '';
-        found.slot.dob = linked.dob || '';
-      }
-      if (linked && parInput && !String(found.slot.parExpires || '').trim()) {
-        parInput.value = linked.parExpires || '';
-        found.slot.parExpires = linked.parExpires || '';
-      }
-    }
-    if (field === 'dob' || field === 'parExpires') {
-      var linkedClient = findClientByName(found.slot.notes);
-      if (linkedClient) {
-        linkedClient[field] = target.value.trim();
       }
     }
     scheduleSave();
@@ -1432,15 +1509,6 @@
       var milesClient = state.workspace.clients.find(function (c) { return c.id === milesId; });
       if (milesClient) {
         milesClient.milesPerTrip = t.value.trim();
-        refreshZonePill(milesClient);
-        scheduleSave();
-      }
-    }
-    if (t.matches('input[data-client-address]')) {
-      var addressId = t.getAttribute('data-client-address');
-      var addressClient = state.workspace.clients.find(function (c) { return c.id === addressId; });
-      if (addressClient) {
-        addressClient.address = t.value.trim();
         scheduleSave();
       }
     }
@@ -1470,10 +1538,9 @@
         flagged[flag.getAttribute('data-client-flag')] = flag.checked;
         var card = flag.closest('[data-client-card]');
         if (card && flag.getAttribute('data-client-flag') === 'inPerson') {
-          card.querySelectorAll('.client-miles, .client-miles__hint, .zone-pill').forEach(function (el) {
+          card.querySelectorAll('.client-miles, .client-miles__hint').forEach(function (el) {
             el.classList.toggle('is-hidden', !flag.checked);
           });
-          refreshZonePill(flagged);
         }
         scheduleSave();
       }
@@ -1537,11 +1604,27 @@
         });
       }
       if (action === 'add-slot-day' && dayId) {
+        var newSlotId = uid('slot');
         mutate(function () {
           var board = activeBoard();
           var day = board.days.find(function (d) { return d.id === dayId; });
-          if (day) day.slots.push({ id: uid('slot'), time: '', status: '', notes: '', dob: '', parExpires: '', lastDay: '' });
+          if (day) day.slots.push({ id: newSlotId, time: '', status: '', notes: '', lastDay: '' });
         });
+        focusSlotTime(newSlotId);
+      }
+      if (action === 'add-slots-day' && dayId) {
+        var firstNewId = '';
+        mutate(function () {
+          var board = activeBoard();
+          var day = board.days.find(function (d) { return d.id === dayId; });
+          if (!day) return;
+          for (var n = 0; n < 5; n++) {
+            var id = uid('slot');
+            if (!firstNewId) firstNewId = id;
+            day.slots.push({ id: id, time: '', status: '', notes: '', lastDay: '' });
+          }
+        });
+        if (firstNewId) focusSlotTime(firstNewId);
       }
       if (action === 'toggle-day-color' && dayId) {
         mutate(function () {
@@ -1614,7 +1697,7 @@
       return;
     }
     var board = activeBoard();
-    if (!board || !confirm('Delete “‘ + board.name + ’”?')) return;
+    if (!board || !confirm('Delete “' + board.name + '”?')) return;
     mutate(function () {
       state.workspace.boards = state.workspace.boards.filter(function (b) { return b.id !== board.id; });
       state.activeBoardId = state.workspace.boards[0].id;
@@ -1633,9 +1716,11 @@
     var idx = (parseInt(pick, 10) || 1) - 1;
     var day = board.days[idx];
     if (!day) return;
+    var addedSlotId = uid('slot');
     mutate(function () {
-      day.slots.push({ id: uid('slot'), time: '', status: '', notes: '', dob: '', parExpires: '', lastDay: '' });
+      day.slots.push({ id: addedSlotId, time: '', status: '', notes: '', lastDay: '' });
     });
+    focusSlotTime(addedSlotId);
   });
 
   document.getElementById('js-add-day').addEventListener('click', function () {
@@ -1648,7 +1733,7 @@
         id: uid('day'),
         name: name.trim(),
         color: board.days.length % 2 ? 'maroon' : 'blue',
-        slots: [{ id: uid('slot'), time: '', status: '', notes: '', dob: '', parExpires: '', lastDay: '' }]
+        slots: [{ id: uid('slot'), time: '', status: '', notes: '', lastDay: '' }]
       });
     });
   });
@@ -1672,6 +1757,15 @@
   document.getElementById('js-modal').addEventListener('click', function (e) {
     if (e.target.id === 'js-modal') closeModal();
   });
+  // Pressing Enter in a text box of the client window saves it (never closes or loses it).
+  document.getElementById('js-modal').addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    var t = e.target;
+    if (!t || t.tagName === 'TEXTAREA' || t.tagName === 'BUTTON') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (t.tagName === 'INPUT' || t.tagName === 'SELECT') document.getElementById('js-modal-save').click();
+  });
   document.getElementById('js-modal-save').addEventListener('click', function () {
     if (state.modalMode === 'add-client' || state.modalMode === 'edit-client') {
       var data = readClientForm();
@@ -1679,11 +1773,7 @@
       mutate(function () {
         if (state.modalMode === 'edit-client' && state.modalContext && state.modalContext.id) {
           var existing = state.workspace.clients.find(function (c) { return c.id === state.modalContext.id; });
-          if (existing) {
-            var approved = existing.mileageZoneApproved;
-            Object.assign(existing, data);
-            existing.mileageZoneApproved = approved;
-          }
+          if (existing) Object.assign(existing, data);
         } else {
           state.workspace.clients.push(Object.assign({ id: uid('client') }, data));
         }
@@ -1700,28 +1790,19 @@
   }
 
   function scheduleRows() {
-    var rows = [['Board', 'Day', 'Time', 'Status', 'Client / notes', 'Date of birth', 'PAR expiration']];
+    var rows = [['Board', 'Day', 'Time', 'Status', 'Client / notes', 'Last day', 'Schedule notes']];
     (state.workspace.boards || []).forEach(function (board) {
       (board.days || []).forEach(function (day) {
         (day.slots || []).forEach(function (slot) {
-          var linked = findClientByName(slot.notes);
-          rows.push([
-            board.name || '',
-            day.name || '',
-            slot.time || '',
-            slot.status || '',
-            slot.notes || '',
-            (linked && linked.dob) || slot.dob || '',
-            (linked && linked.parExpires) || slot.parExpires || ''
-          ]);
+          rows.push([board.name || '', day.name || '', slot.time || '', slot.status || '', slot.notes || '', slot.lastDay || '', slot.scheduleNotes || '']);
         });
       });
     });
     rows.push([]);
     rows.push(['Clients']);
-    rows.push(['Name', 'Sessions', 'Hours', 'Phone', 'Email', 'Agency', 'Parents', 'Service coordinator', 'Address', 'DOB', 'PAR ends', 'Tasks']);
+    rows.push(['Name', 'Sessions', 'Hours', 'Phone', 'Email', 'Agency', 'Parents', 'Service coordinator', 'Tasks']);
     (state.workspace.clients || []).forEach(function (c) {
-      rows.push([c.name || '', c.sessions || '', c.hours || '', c.phone || '', c.email || '', c.agency || '', c.parents || '', c.serviceCoordinator || '', c.address || '', c.dob || '', c.parExpires || '', c.tasks || '']);
+      rows.push([c.name || '', c.sessions || '', c.hours || '', c.phone || '', c.email || '', c.agency || '', c.parents || '', c.serviceCoordinator || '', c.tasks || '']);
     });
     return rows;
   }
@@ -1729,10 +1810,26 @@
   function savedPlace(result) {
     var drive = result.oneDrive && result.oneDrive.ok;
     var sheet = result.sharePoint && result.sharePoint.ok;
+    var sheetFailed = result.sharePoint && result.sharePoint.error && !result.sharePoint.skipped;
+    if (sheetFailed) return 'Saved · SharePoint will retry';
     if (drive && sheet) return 'Live · OneDrive and SharePoint';
     if (drive) return 'Live · saved to OneDrive';
     if (sheet) return 'Live · saved to SharePoint';
+    if (result.sharePoint) return 'Saved · SharePoint not updated';
     return 'Live sync on';
+  }
+
+  /** Plain-words report of where a save landed, shown when hovering the status and after Save now. */
+  function saveReport(result) {
+    var parts = [];
+    var sp = result.sharePoint;
+    if (sp && sp.ok) parts.push('SharePoint spreadsheet updated' + (sp.path ? ' (' + String(sp.path).split('/').pop() + ')' : '') + '.');
+    else if (sp && sp.error && !sp.skipped) parts.push('SharePoint spreadsheet NOT updated: ' + sp.error);
+    else parts.push('SharePoint spreadsheet NOT updated (it was not reached).');
+    var od = result.oneDrive;
+    if (od && od.ok) parts.push('OneDrive copy saved.');
+    else if (od && od.error) parts.push('OneDrive copy not saved: ' + od.error);
+    return 'Your schedule is saved. ' + parts.join(' ');
   }
 
   function toBase64(bytes) {
@@ -1821,11 +1918,37 @@
       return row.map(csvCell).join(',');
     }).join('\r\n');
     var stamp = new Date().toISOString().slice(0, 10);
+    // The real Excel file, in the same layout as the SharePoint schedule, built from what is on screen.
     try {
-      var path = await saveToOneDrive('Emme-schedule-' + stamp + '.csv', 'text/csv', csv);
-      toast('Saved to your OneDrive ' + path);
+      var res = await fetch(scheduleApi('/api/schedule/download'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspace: state.workspace })
+      });
+      if (!res.ok) throw new Error('The Excel file could not be made');
+      var xlsx = new Uint8Array(await res.arrayBuffer());
+      var xlsxName = 'Emme-schedule-' + stamp + '.xlsx';
+      var disposition = res.headers.get('Content-Disposition') || '';
+      var fromHeader = /filename="([^"]+)"/.exec(disposition);
+      if (fromHeader) xlsxName = fromHeader[1];
+      var sheetMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      downloadToComputer(xlsxName, sheetMime, xlsx);
+      try {
+        var xlsxPath = await saveToOneDrive(xlsxName, sheetMime, xlsx);
+        toast('Downloaded ' + xlsxName + ' and saved a copy to your OneDrive ' + xlsxPath);
+      } catch (err) {
+        toast('Downloaded ' + xlsxName + ' to your computer.');
+      }
+      return;
+    } catch (_) { /* fall back to the plain spreadsheet below */ }
+    var name = 'Emme-schedule-' + stamp + '.csv';
+    downloadToComputer(name, 'text/csv;charset=utf-8', csv);
+    try {
+      var path = await saveToOneDrive(name, 'text/csv', csv);
+      toast('Downloaded to your computer and saved to your OneDrive ' + path);
     } catch (err) {
-      toast(err.message || 'Could not save the spreadsheet to OneDrive');
+      toast('Downloaded to your computer. OneDrive copy: ' + (err.message || 'could not save'));
     }
   }
 
@@ -1837,12 +1960,28 @@
       lines.push(row.join('  |  '));
     });
     var stamp = new Date().toISOString().slice(0, 10);
+    var name = 'Emme-schedule-' + stamp + '.pdf';
+    var pdfBytes = buildSchedulePdf(lines);
+    downloadToComputer(name, 'application/pdf', pdfBytes);
     try {
-      var path = await saveToOneDrive('Emme-schedule-' + stamp + '.pdf', 'application/pdf', buildSchedulePdf(lines));
-      toast('Saved to your OneDrive ' + path);
+      var path = await saveToOneDrive(name, 'application/pdf', pdfBytes);
+      toast('Downloaded to your computer and saved to your OneDrive ' + path);
     } catch (err) {
-      toast(err.message || 'Could not save the PDF to OneDrive');
+      toast('Downloaded to your computer. OneDrive copy: ' + (err.message || 'could not save'));
     }
+  }
+
+  /** Hands the file to the browser so it lands in the Downloads folder, ready to attach to an email. */
+  function downloadToComputer(filename, mime, contents) {
+    var blob = new Blob([contents], { type: mime });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
   }
 
   function shareLink() {
@@ -1854,7 +1993,7 @@
     status.textContent = 'Creating a link…';
     input.value = '';
     email.removeAttribute('href');
-    fetch('/api/schedule/share', {
+    fetch(scheduleApi('/api/schedule/share'), {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
@@ -1872,6 +2011,7 @@
       });
   }
 
+  document.getElementById('js-save-now').addEventListener('click', saveNow);
   document.getElementById('js-spreadsheet').addEventListener('click', exportSpreadsheet);
   document.getElementById('js-pdf').addEventListener('click', exportPdf);
   document.getElementById('js-share').addEventListener('click', shareLink);
@@ -2276,8 +2416,10 @@
       if (!clientHasIdentity(client)) return;
       var nameKey = normalizePersonName(client.name);
       var emailKey = String(client.email || '').toLowerCase();
+      // Brothers and sisters often share one email, so two named people only match by name.
       var existing = state.workspace.clients.find(function (current) {
-        if (nameKey && normalizePersonName(current.name) === nameKey) return true;
+        var currentName = normalizePersonName(current.name);
+        if (nameKey && currentName) return nameKey === currentName;
         return emailKey && String(current.email || '').toLowerCase() === emailKey;
       });
       if (existing) {
@@ -2333,6 +2475,60 @@
     return new TextDecoder('utf-8').decode(buffer);
   }
 
+  /** Tables and paragraphs of an HTML page (or a Word document turned into HTML) as rows of cells, in page order. */
+  function htmlToRows(html) {
+    var doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+    var rows = [];
+    function cellText(el) { return String(el.textContent || '').replace(/\s+/g, ' ').trim(); }
+    function walk(node) {
+      Array.prototype.forEach.call(node.children || [], function (el) {
+        var tag = el.tagName.toLowerCase();
+        if (tag === 'table') {
+          Array.prototype.forEach.call(el.querySelectorAll('tr'), function (tr) {
+            rows.push(Array.prototype.map.call(tr.children, cellText));
+          });
+        } else if (/^(p|h[1-6]|li|pre|div|section|article|ul|ol|body|main)$/.test(tag) && el.querySelector('table')) {
+          walk(el);
+        } else if (/^(script|style|head|nav)$/.test(tag)) {
+          return;
+        } else {
+          String(el.innerText || el.textContent || '').split(/\n+/).forEach(function (line) {
+            var text = line.replace(/\s+/g, ' ').trim();
+            if (text) rows.push([text]);
+          });
+        }
+      });
+    }
+    walk(doc.body);
+    return rows;
+  }
+
+  var ocrScript = null;
+  /** Pictures and screenshots: the words are read off the image (OCR) in the browser, then handled like any other text. */
+  async function ocrImage(file) {
+    toast('Reading the picture…');
+    try {
+      if (typeof Tesseract === 'undefined') {
+        if (!ocrScript) {
+          ocrScript = new Promise(function (resolve, reject) {
+            var tag = document.createElement('script');
+            tag.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+            tag.onload = resolve;
+            tag.onerror = function () { ocrScript = null; reject(new Error('load')); };
+            document.head.appendChild(tag);
+          });
+        }
+        await ocrScript;
+      }
+      var result = await Tesseract.recognize(file, 'eng');
+      var text = String((result && result.data && result.data.text) || '').trim();
+      if (!text) throw new Error('empty');
+      return text;
+    } catch (_) {
+      throw new Error(file.name + ' is a picture and its words could not be read. Try a clearer picture, or save the page as a PDF or Excel file.');
+    }
+  }
+
   async function textFromFile(file) {
     var name = String(file.name || '').toLowerCase();
     var buffer = await file.arrayBuffer();
@@ -2343,10 +2539,13 @@
       try {
         var book = XLSX.read(buffer, { type: 'array' });
         var rows = [];
+        var sheets = [];
         book.SheetNames.forEach(function (sheetName) {
-          rows = rows.concat(XLSX.utils.sheet_to_json(book.Sheets[sheetName], { header: 1, raw: false, defval: '' }));
+          var sheetRows = XLSX.utils.sheet_to_json(book.Sheets[sheetName], { header: 1, raw: false, defval: '' });
+          sheets.push({ name: sheetName, rows: sheetRows });
+          rows = rows.concat(sheetRows);
         });
-        return { kind: 'matrix', rows: rows };
+        return { kind: 'matrix', rows: rows, sheets: sheets };
       } catch (_) {
         return { kind: 'text', text: decodeBuffer(buffer) };
       }
@@ -2359,25 +2558,167 @@
       for (var pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
         var page = await pdf.getPage(pageNum);
         var content = await page.getTextContent();
-        text += content.items.map(function (item) { return item.str + (item.hasEOL ? '\n' : ' '); }).join('');
+        // Lines are rebuilt from where each piece sits on the page, so printed web pages and tables read correctly.
+        text += EmmeClientImport.pdfItemsToText(content.items) + '\n';
+      }
+      if (text.replace(/\s+/g, '').length < 10) {
+        throw new Error(file.name + ' has no selectable text. It looks like a scan or a picture. Save the original as a PDF (not a photo) or paste the text into a .txt file.');
       }
       return { kind: 'text', text: text };
     }
-    if (/\.docx$/.test(name)) {
+    if (/\.docx$/.test(name) || /wordprocessingml/i.test(file.type || '')) {
       if (typeof mammoth === 'undefined') throw new Error('Word reader did not load. Save the document as PDF or CSV.');
       var result = await mammoth.extractRawText({ arrayBuffer: buffer });
-      return { kind: 'text', text: result.value || '' };
+      var rendered = await mammoth.convertToHtml({ arrayBuffer: buffer }).catch(function () { return null; });
+      return { kind: 'text', text: result.value || '', rows: rendered ? htmlToRows(rendered.value) : null };
+    }
+    if (/\.(png|jpe?g|gif|bmp|webp|tiff?)$/.test(name) || /^image\/(png|jpe?g|gif|bmp|webp|tiff)/i.test(file.type || '')) {
+      return { kind: 'text', text: await ocrImage(file) };
+    }
+    if (/\.heic$/.test(name) || /heic/i.test(file.type || '')) {
+      throw new Error(file.name + ' is an iPhone HEIC picture, which cannot be read. Take a screenshot of it, or save it as a JPG, and try again.');
+    }
+    if (/\.vcf$/.test(name) || /vcard/i.test(file.type || '')) {
+      return { kind: 'vcard', text: decodeBuffer(buffer) };
     }
     var decoded = decodeBuffer(buffer);
+    if (/\.(html?|xhtml|mht|mhtml)$/.test(name) || /html/i.test(file.type || '') || /^\s*(<!doctype html|<html)/i.test(decoded)) {
+      return { kind: 'text', text: EmmeClientImport.htmlToText(decoded), rows: htmlToRows(decoded) };
+    }
+    if (/\.rtf$/.test(name) || /^\s*\{\\rtf/.test(decoded)) {
+      return { kind: 'text', text: EmmeClientImport.rtfToText(decoded) };
+    }
+    // Older Word files (.doc) and other binary files: pull out whatever readable text is inside.
+    var odd = (decoded.match(/[\u0000-\u0008\u000e-\u001f\ufffd]/g) || []).length;
+    if (odd > decoded.length * 0.02) {
+      var latin = '';
+      var bytes = new Uint8Array(buffer);
+      for (var b = 0; b < bytes.length; b++) latin += String.fromCharCode(bytes[b]);
+      var runs = (latin.match(/[\x20-\x7e\t]{4,}/g) || []).concat(decodeBuffer(buffer).match(/[\x20-\x7e\t]{4,}/g) || []);
+      return { kind: 'text', text: runs.join('\n') };
+    }
     return { kind: 'text', text: decoded };
+  }
+
+  /** The schedule found in an extracted file, whatever its layout, or null. */
+  function scheduleFromExtracted(file, extracted) {
+    var lib = window.EmmeScheduleImport;
+    if (!lib) return null;
+    if (extracted.sheets && extracted.sheets.length) return lib.bestSheet(extracted.sheets);
+    var rows = extracted.rows;
+    if (extracted.kind === 'text') {
+      var text = String(extracted.text || '').replace(/^\uFEFF/, '');
+      if (/^\s*[\[{]/.test(text)) return null;
+      if (/\.(csv|tsv)$/i.test(file.name || '')) rows = parseDelimited(text);
+      else if (!rows || !rows.length) rows = lib.matrixFromText(text);
+    }
+    if (!rows || !rows.length) return null;
+    var found = lib.scheduleFromMatrix(rows);
+    return found.slots ? found : null;
+  }
+
+  /** Puts a schedule read from a file onto the schedule on screen (an admin's open provider included). */
+  function applySchedule(found, label) {
+    var rows = 0;
+    var dayNames = [];
+    mutate(function () {
+      var boards = state.workspace.boards;
+      var board = boards.filter(function (b) { return /current/i.test(b.name || ''); })[0] ||
+        boards.filter(function (b) { return !isIrregularBoard(b.name); })[0];
+      if (!board) {
+        board = { id: uid('board'), name: 'Current Schedule', days: [] };
+        boards.unshift(board);
+      }
+      board.days = board.days || [];
+      EmmeScheduleImport.DAY_KEYS.forEach(function (key) {
+        var incoming = found.days[key];
+        if (!incoming || !incoming.length) return;
+        var day = board.days.filter(function (d) { return String(d.name || '').toLowerCase().indexOf(key.slice(0, 3)) === 0; })[0];
+        if (!day) {
+          day = { id: uid('day'), name: EmmeScheduleImport.DAY_LABELS[key], color: board.days.length % 2 ? 'maroon' : 'blue', slots: [] };
+          board.days.push(day);
+        }
+        var blanks = (day.slots || []).filter(function (slot) { return !(slot.time || slot.status || slot.notes); });
+        day.slots = incoming.map(function (slot) {
+          return { id: uid('slot'), time: slot.time, status: slot.status, notes: slot.notes, lastDay: slot.lastDay || '', scheduleNotes: slot.scheduleNotes || '' };
+        }).concat(blanks);
+        rows += incoming.length;
+        dayNames.push(EmmeScheduleImport.DAY_LABELS[key]);
+      });
+      shapeWorkspace(state.workspace);
+      state.activeBoardId = board.id;
+      state.layout = 'schedule';
+      try {
+        localStorage.setItem(boardKey(), board.id);
+        localStorage.setItem(layoutKey(), 'schedule');
+      } catch (_) {}
+    });
+    toast('Schedule imported' + (label ? ' from ' + label : '') + ' — ' + rows + ' time slot' + (rows === 1 ? '' : 's') + ' on ' + dayNames.join(', ') + (viewingProvider ? ' for ' + viewingProvider : ''));
+  }
+
+  function base64ToFile(base64, name) {
+    var binary = atob(base64);
+    var bytes = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new File([bytes], name, { type: /\.xlsx$/i.test(name) ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : '' });
+  }
+
+  /** The old schedule that still lives in the provider's folder in SharePoint. The server sends the file as it is; this page reads it. */
+  async function importFromFolder() {
+    var hasRows = state.workspace.boards.some(function (board) {
+      return !isIrregularBoard(board.name) && (board.days || []).some(function (day) {
+        return (day.slots || []).some(function (slot) { return slot && (slot.time || slot.status || slot.notes); });
+      });
+    });
+    if (hasRows && !window.confirm('Bring in the schedule from the Provider Schedules folder? Its rows replace the rows on the same weekdays here.')) return;
+    var button = document.getElementById('js-import-folder');
+    button.disabled = true;
+    toast('Reading the schedule from the folder…');
+    try {
+      var res = await fetch(scheduleApi('/api/schedule/folder-file'), { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      var data = await res.json().catch(function () { return {}; });
+      if (!res.ok || !data.data) throw new Error(data.error || 'Could not read the Provider Schedules folder.');
+      var file = base64ToFile(data.data, data.fileName || 'Schedule.xlsx');
+      var found = scheduleFromExtracted(file, await textFromFile(file));
+      if (!found) throw new Error(file.name + ' was found in the folder, but no days and times could be read from it.');
+      applySchedule(found, file.name);
+    } finally {
+      button.disabled = false;
+    }
   }
 
   async function importFile(file) {
     var extracted = await textFromFile(file);
+    var schedule = scheduleFromExtracted(file, extracted);
+    if (schedule && window.EmmeScheduleImport.looksLikeSchedule(schedule)) {
+      applySchedule(schedule, file.name);
+      return;
+    }
+    try {
+      await importClientsFrom(file, extracted);
+    } catch (err) {
+      if (!schedule) throw err;
+      applySchedule(schedule, file.name);
+    }
+  }
+
+  async function importClientsFrom(file, extracted) {
     if (extracted.kind === 'matrix') {
       var fromSheet = clientsFromMatrix(extracted.rows);
-      if (!fromSheet.length) throw new Error('No client columns found in ' + file.name);
+      if (!fromSheet.length) {
+        // No headings: read the cells like plain text, one row per line.
+        fromSheet = EmmeClientImport.clientsFromFreeText(extracted.rows.map(function (row) {
+          return row.map(function (cell) { return String(cell == null ? '' : cell).trim(); }).filter(Boolean).join('\t');
+        }).join('\n'));
+      }
+      if (!fromSheet.length) throw new Error('Could not find client names, emails, or phones in ' + file.name);
       applyImport('clients', fromSheet);
+      return;
+    }
+    if (extracted.kind === 'vcard') {
+      var fromCards = EmmeClientImport.clientsFromVcard(extracted.text);
+      if (!fromCards.length) throw new Error('No contacts found in ' + file.name);
+      applyImport('clients', fromCards);
       return;
     }
     var text = String(extracted.text || '').replace(/^\uFEFF/, '').trim();
@@ -2397,9 +2738,12 @@
       } catch (_) {}
     }
     var firstLine = text.split(/\n/).slice(0, 8).join('\n');
+    var fromTable = [];
     if ((firstLine.match(/[,;\t]/g) || []).length) {
-      var fromTable = clientsFromMatrix(parseDelimited(text));
-      if (fromTable.length) {
+      var matrix = parseDelimited(text);
+      fromTable = clientsFromMatrix(matrix);
+      // A table with real column headings is trusted. Anything else is read as loose text below, which is more accurate.
+      if (fromTable.length && matrix.some(function (row) { return headerScore(row) >= 4; })) {
         applyImport('clients', fromTable);
         return;
       }
@@ -2409,7 +2753,17 @@
       applyImport('clients', fromLabels);
       return;
     }
-    throw new Error('Could not find client names, emails, or phones in ' + file.name);
+    // No headings and no rows and columns: look for names, emails, phones and birth dates anywhere in the text.
+    var fromLoose = EmmeClientImport.clientsFromFreeText(text);
+    if (fromLoose.length) {
+      applyImport('clients', fromLoose);
+      return;
+    }
+    if (fromTable.length) {
+      applyImport('clients', fromTable);
+      return;
+    }
+    throw new Error('Could not find any client names, emails, or phones in ' + file.name);
   }
 
   document.getElementById('js-import').addEventListener('click', function () {
@@ -2417,6 +2771,9 @@
     input.removeAttribute('accept');
     input.value = '';
     input.click();
+  });
+  document.getElementById('js-import-folder').addEventListener('click', function () {
+    importFromFolder().catch(function (err) { toast(err.message || 'Import failed'); });
   });
   document.getElementById('js-import-file').addEventListener('change', function (e) {
     var files = Array.prototype.slice.call(e.target.files || []);
@@ -2429,23 +2786,90 @@
     });
   });
 
+  /**
+   * Admins get a drop-down of every provider. Picking one reloads the page on that provider's own schedule
+   * (the same one the provider sees). Everyone else never sees the drop-down; the server also refuses them.
+   */
+  /** Admins: a provider who is not in the list yet gets the standard schedule, then their schedule opens. */
+  async function addProvider(pick, wasShowing) {
+    function back() { pick.value = wasShowing && Array.prototype.some.call(pick.options, function (o) { return o.value === wasShowing; }) ? wasShowing : ''; }
+    var email = (window.prompt('Email of the provider to add (name@emmeco.org). They get the standard schedule, Monday to Friday, 7 AM to 5 PM, which you can then change or import over.') || '').trim().toLowerCase();
+    if (!email) { back(); return; }
+    pick.disabled = true;
+    try {
+      var res = await fetch('/api/schedule/providers', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email })
+      });
+      var data = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error(data.error || 'Could not add that provider.');
+      location.href = location.pathname + '?provider=' + encodeURIComponent(data.provider.email);
+    } catch (err) {
+      pick.disabled = false;
+      back();
+      toast(err.message || 'Could not add that provider.');
+    }
+  }
+
+  async function setUpAdminPicker(who) {
+    var pick = document.getElementById('js-provider-pick');
+    var wanted = '';
+    try { wanted = String(new URLSearchParams(location.search).get('provider') || '').trim().toLowerCase(); } catch (_) {}
+    var providers = null;
+    try {
+      var res = await fetch('/api/schedule/providers', { credentials: 'include' });
+      if (res.ok) providers = (await res.json()).providers || [];
+    } catch (_) {}
+    if (!providers || !pick) return;
+    var mine = currentEmail;
+    var html = '<option value="">My schedule</option>';
+    providers.forEach(function (p) {
+      if (p.email === mine) return;
+      html += '<option value="' + escapeHtml(p.email) + '"' + (p.email === wanted ? ' selected' : '') + '>' + escapeHtml(p.name) + '</option>';
+    });
+    html += '<option value="__add__">+ Add a provider…</option>';
+    pick.innerHTML = html;
+    pick.classList.remove('is-hidden');
+    pick.addEventListener('change', function () {
+      if (pick.value === '__add__') {
+        addProvider(pick, wanted);
+        return;
+      }
+      location.href = pick.value ? location.pathname + '?provider=' + encodeURIComponent(pick.value) : location.pathname;
+    });
+    if (wanted && wanted !== mine && providers.some(function (p) { return p.email === wanted; })) {
+      var match = providers.filter(function (p) { return p.email === wanted; })[0];
+      viewingProvider = wanted;
+      currentEmail = wanted;
+      userScope = 'view' + scopeFromEmail(wanted);
+      if (who) who.textContent = 'Viewing ' + match.name + '’s schedule (admin). Changes are saved to their schedule.';
+    }
+  }
+
   async function init() {
     userScope = await resolveUserScope();
     var who = document.getElementById('js-signed-in');
     if (who) who.textContent = currentEmail;
+    if (currentEmail && userScope) await setUpAdminPicker(who);
     if (!currentEmail || !userScope) {
       state.workspace = { version: 1, boards: [], clients: [], dxCodes: [] };
       setSyncLabel('Sign in required', 'local');
       document.getElementById('js-view-schedule').innerHTML = '<div class="empty"><h3>Sign in to see your schedule</h3><p>Each Emme email has its own schedule and client list.</p></div>';
       return;
     }
-    state.layout = localStorage.getItem(layoutKey()) || 'schedule';
-    state.activeBoardId = localStorage.getItem(boardKey()) || '';
+    state.layout = 'schedule';
+    state.activeBoardId = '';
     try { bc = new BroadcastChannel('emme_schedule_sync_' + userScope); } catch (_) {}
     if (bc) {
       bc.onmessage = function (ev) {
         if (!ev.data || ev.data.type !== 'workspace') return;
         if (state.dirty || state.saving) return;
+        if (state.cloudConfigured) {
+          setTimeout(pollMeta, 1500);
+          return;
+        }
         var local = loadLocal();
         if (local && local.updatedAt === ev.data.updatedAt) {
           state.workspace = local;
@@ -2457,7 +2881,7 @@
     setSyncLabel('Connecting…', 'local');
     var local = loadLocal();
     try {
-      var cloud = await loadCloud();
+      var cloud = await loadCloudWithRetry();
       if (cloud.configured) {
         state.cloudConfigured = true;
         if (cloud.workspace && cloud.workspace.ownerEmail && cloud.workspace.ownerEmail !== currentEmail) {
@@ -2465,6 +2889,7 @@
         }
         if (cloud.workspace && (cloud.workspace.boards || []).length) {
           state.workspace = cloud.workspace;
+          state.base = clone(cloud.workspace);
         } else if (local && (local.boards || []).length) {
           state.workspace = local;
           await persist();
@@ -2490,10 +2915,9 @@
     }
 
     if (state.workspace && shapeWorkspace(state.workspace) && currentEmail) scheduleSave();
-    if (!state.activeBoardId || !state.workspace.boards.some(function (b) { return b.id === state.activeBoardId; })) {
-      state.activeBoardId = state.workspace.boards[0].id;
-      localStorage.setItem(boardKey(), state.activeBoardId);
-    }
+    // The page always opens on Current Schedule. Other tabs are one click away.
+    state.activeBoardId = currentBoardId(state.workspace);
+    localStorage.setItem(boardKey(), state.activeBoardId);
     renderAll();
   }
 

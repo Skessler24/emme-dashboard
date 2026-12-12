@@ -1,21 +1,38 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../../api';
+import { TileWithSetup } from '../setup/TileSetup';
+import { ReflectiveMapPanel } from './ReflectiveMapPanel';
 
-type Document = {
-  key: string;
+type Item = {
   name: string;
-  providerName: string;
-  staffEmail: string;
-  webUrl: string;
+  kind: 'folder' | 'file';
   lastModified: string;
-  nextDate: string;
+  webUrl: string;
+  size: number | null;
 };
 
-type ListResponse = {
-  documents: Document[];
-  folderUrl?: string;
-  path?: string;
+type FolderResponse = {
+  path: string;
+  webUrl: string;
+  items: Item[];
 };
+
+const ROOT = '/reflective-supervision';
+const SHAREPOINT_FOLDER =
+  'https://emmeco031.sharepoint.com/sites/Emmeteam/Shared%20Documents/Forms/AllItems.aspx?id=%2Fsites%2FEmmeteam%2FShared%20Documents%2FLEADERSHIP%20TEAM%2FEMME%20Processes%2FRS_Observation%20Process';
+
+function relativeFromHash(hash: string): string[] {
+  const path = (hash || '#/').replace(/^#/, '');
+  if (path !== ROOT && !path.startsWith(ROOT + '/')) return [];
+  return path.slice(ROOT.length).split('/').filter(Boolean).map(function (part) {
+    try { return decodeURIComponent(part); } catch (_) { return part; }
+  });
+}
+
+function folderHref(parts: string[]): string {
+  if (!parts.length) return '#' + ROOT;
+  return '#' + ROOT + '/' + parts.map(encodeURIComponent).join('/');
+}
 
 function when(value: string): string {
   if (!value) return '';
@@ -24,125 +41,125 @@ function when(value: string): string {
   return dt.toLocaleString('en-US', { timeZone: 'America/Denver', dateStyle: 'medium', timeStyle: 'short' });
 }
 
+function sizeLabel(bytes: number | null): string {
+  if (bytes == null) return '';
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0) + ' KB';
+  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
 export function ReflectiveSupervisionTile() {
-  const [docs, setDocs] = useState<Document[]>([]);
-  const [folderUrl, setFolderUrl] = useState('');
+  return (
+    <TileWithSetup hashId="reflective-supervision" tileId="reflective-supervision" label="Reflective Supervision" mark="~setup">
+      <>
+        <ReflectiveMapPanel />
+        <ReflectiveSupervisionFiles />
+      </>
+    </TileWithSetup>
+  );
+}
+
+function ReflectiveSupervisionFiles() {
+  const [hash, setHash] = useState(function () { return window.location.hash || '#/'; });
+  const [items, setItems] = useState<Item[]>([]);
+  const [webUrl, setWebUrl] = useState('');
+  const [folderPath, setFolderPath] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [savingKey, setSavingKey] = useState('');
-  const [draftDates, setDraftDates] = useState<Record<string, string>>({});
-  const [draftEmails, setDraftEmails] = useState<Record<string, string>>({});
+  const relative = relativeFromHash(hash);
+  const openUrl = webUrl || (relative.length === 0 ? SHAREPOINT_FOLDER : '');
 
-  function load() {
+  useEffect(function () {
+    const onChange = function () { setHash(window.location.hash || '#/'); };
+    window.addEventListener('hashchange', onChange);
+    return function () { window.removeEventListener('hashchange', onChange); };
+  }, []);
+
+  useEffect(function () {
+    let cancelled = false;
+    const parts = relativeFromHash(hash);
+    const query = parts.length ? '?path=' + encodeURIComponent(parts.join('/')) : '';
     setLoading(true);
-    api<ListResponse>('/api/reflective-supervision')
+    setError('');
+    api<FolderResponse>('/api/reflective-supervision' + query)
       .then(function (data) {
-        const list = data.documents || [];
-        setDocs(list);
-        setFolderUrl(data.folderUrl || '');
-        const dates: Record<string, string> = {};
-        const emails: Record<string, string> = {};
-        list.forEach(function (doc) {
-          dates[doc.key] = doc.nextDate || '';
-          emails[doc.key] = doc.staffEmail || '';
-        });
-        setDraftDates(dates);
-        setDraftEmails(emails);
-        setError('');
+        if (cancelled) return;
+        setItems(data.items || []);
+        setWebUrl(data.webUrl || '');
+        setFolderPath(data.path || '');
       })
       .catch(function (err: Error) {
-        setDocs([]);
+        if (cancelled) return;
+        setItems([]);
+        setWebUrl('');
+        setFolderPath('');
         setError(err.message);
       })
       .finally(function () {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       });
-  }
-
-  useEffect(function () { load(); }, []);
-
-  async function saveDoc(event: FormEvent, doc: Document) {
-    event.preventDefault();
-    setSavingKey(doc.key);
-    setError('');
-    try {
-      await api('/api/reflective-supervision', {
-        method: 'POST',
-        body: {
-          documentKey: doc.key,
-          nextDate: draftDates[doc.key] || '',
-          staffEmail: draftEmails[doc.key] || '',
-        },
-      });
-      load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save the next date');
-    } finally {
-      setSavingKey('');
-    }
-  }
+    return function () { cancelled = true; };
+  }, [hash]);
 
   return (
     <section>
       <h1>Reflective Supervision</h1>
-      <p className="lede">
-        Each tile opens that provider’s Reflective Supervision Word document in SharePoint.
-        Set the next proposed date here so the provider sees it on their dashboard.
+      <p className="lede">These files are the original reflective supervision map. Folders open here. Files open in SharePoint. A filled map is also kept as a read-only copy in the provider’s RS Providers folder, and that copy updates when the map is saved.</p>
+      <p className="row">
+        <a href={'#' + ROOT}>Reflective Supervision</a>
+        {relative.map(function (part, index) {
+          const parts = relative.slice(0, index + 1);
+          return (
+            <span key={parts.join('/')}>
+              {' / '}
+              <a href={folderHref(parts)}>{part}</a>
+            </span>
+          );
+        })}
       </p>
-      {folderUrl ? (
-        <p>
-          <a className="btn btn--ghost" href={folderUrl} target="_blank" rel="noopener noreferrer">
-            Open SharePoint folder
-          </a>
-        </p>
-      ) : null}
+      {folderPath ? <p className="muted">{folderPath}</p> : null}
+      {openUrl ? <p><a className="btn btn--ghost" href={openUrl} target="_blank" rel="noopener noreferrer">Open this folder in SharePoint</a></p> : null}
       {error ? <p className="error">{error}</p> : null}
-      {loading ? <p className="muted">Loading Reflective Supervision documents…</p> : null}
-      {!loading && !error && docs.length === 0 ? (
-        <p className="empty">No Word documents were found in the Reflective Supervision SharePoint folder.</p>
-      ) : null}
-      {docs.length > 0 ? (
-        <ul className="hub-tiles" role="list">
-          {docs.map(function (doc) {
-            return (
-              <li key={doc.key} className="hub-tile">
-                <a className="hub-tile__link" href={doc.webUrl} target="_blank" rel="noopener noreferrer">
-                  <strong>{doc.providerName || doc.name}</strong>
-                  <span>{doc.name}</span>
-                  <span className="hub-tile__meta">Updated {when(doc.lastModified) || '—'}</span>
-                  <span className="hub-tile__action">Open document →</span>
-                </a>
-                <form className="hub-tile__form" onSubmit={function (event) { return saveDoc(event, doc); }}>
-                  <label>
-                    Next proposed date
-                    <input
-                      value={draftDates[doc.key] || ''}
-                      onChange={function (event) {
-                        const value = event.target.value;
-                        setDraftDates(function (prev) { return { ...prev, [doc.key]: value }; });
-                      }}
-                      placeholder="MM/DD/YYYY"
-                    />
-                  </label>
-                  <label>
-                    Provider email
-                    <input
-                      value={draftEmails[doc.key] || ''}
-                      onChange={function (event) {
-                        const value = event.target.value;
-                        setDraftEmails(function (prev) { return { ...prev, [doc.key]: value }; });
-                      }}
-                      placeholder="name@emmeco.org"
-                    />
-                  </label>
-                  <button className="btn btn--ghost" type="submit" disabled={savingKey === doc.key}>
-                    {savingKey === doc.key ? 'Saving…' : 'Save'}
-                  </button>
-                </form>
-              </li>
-            );
-          })}
-        </ul>
+      {loading ? <p className="muted">Loading the SharePoint folder…</p> : null}
+      {!loading && !error && items.length === 0 ? <p className="empty">This folder is empty.</p> : null}
+      {items.length > 0 ? (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Type</th>
+                <th>Updated</th>
+                <th>Size</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map(function (item) {
+                const next = relative.concat([item.name]);
+                return (
+                  <tr key={item.kind + ':' + item.name}>
+                    <td>
+                      {item.kind === 'folder'
+                        ? <a href={folderHref(next)}>{item.name}</a>
+                        : item.webUrl
+                          ? <a href={item.webUrl} target="_blank" rel="noopener noreferrer">{item.name}</a>
+                          : item.name}
+                    </td>
+                    <td>{item.kind === 'folder' ? 'Folder' : 'File'}</td>
+                    <td>{when(item.lastModified)}</td>
+                    <td>{sizeLabel(item.size)}</td>
+                    <td>
+                      {item.webUrl
+                        ? <a href={item.webUrl} target="_blank" rel="noopener noreferrer">Open</a>
+                        : null}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       ) : null}
     </section>
   );

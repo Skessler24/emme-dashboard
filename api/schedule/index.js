@@ -7,9 +7,12 @@
  *   GET  /api/schedule           load this provider's workspace
  *   PUT  /api/schedule           save this provider's workspace
  *   GET  /api/schedule/meta      lightweight updatedAt check for polling
+ *   POST /api/schedule/providers    admin adds a provider who has no schedule yet (standard schedule)
+ *   POST /api/schedule/folder-file  the provider's existing workbook from Provider Schedules, base64 (read only)
  */
 const crypto = require('crypto');
 const { BlobServiceClient } = require('@azure/storage-blob');
+const scheduleMerge = require('./merge');
 
 const CONTAINER = process.env.AZURE_STORAGE_CONTAINER || 'emme-reports';
 const LEGACY_BLOB = process.env.AZURE_SCHEDULE_BLOB || 'emme-schedule-workspace.json';
@@ -116,7 +119,7 @@ function hasProviderData(workspace) {
   return (workspace.boards || []).some(function (board) {
     return (board.days || []).some(function (day) {
       return (day.slots || []).some(function (slot) {
-        return slot.notes || slot.clientName || slot.status;
+        return !!slot;
       });
     });
   });
@@ -151,7 +154,14 @@ function shapedBoards(boards) {
   } else if (!Array.isArray(irregular.days) || !irregular.days.length) {
     irregular.days = [{ id: 'day_' + crypto.randomBytes(4).toString('hex'), name: 'Clients', color: 'blue', slots: [] }];
   }
-  return next;
+  // Current Schedule first, Clients not in regular spot second, then any other boards in their own order.
+  function rank(board) {
+    if (isIrregularBoard(board.name)) return 1;
+    return /current/i.test(String(board.name || '')) ? 0 : 2;
+  }
+  return next.map(function (board, index) { return { board: board, index: index }; }).sort(function (a, b) {
+    return rank(a.board) - rank(b.board) || a.index - b.index;
+  }).map(function (entry) { return entry.board; });
 }
 
 function normalizeWorkspace(raw) {
@@ -185,6 +195,61 @@ function ownerMatches(owner, principal) {
   return principal.emails.indexOf(owner) !== -1;
 }
 
+
+const PULL_THROTTLE_MS = process.env.SCHEDULE_PULL_THROTTLE_MS === undefined ? 5000 : Number(process.env.SCHEDULE_PULL_THROTTLE_MS) || 0;
+const lastPull = new Map();
+const locks = new Map();
+
+function withLock(key, fn) {
+  const previous = locks.get(key) || Promise.resolve();
+  const run = previous.catch(function () {}).then(fn);
+  const tail = run.catch(function () {});
+  locks.set(key, tail);
+  tail.then(function () { if (locks.get(key) === tail) locks.delete(key); });
+  return run;
+}
+
+const EXTRAS_DEADLINE_MS = Number(process.env.SCHEDULE_EXTRAS_DEADLINE_MS) || 12000;
+
+/** Waits for `work`, but no longer than the deadline. If it runs late, onLate records that and the save moves on. */
+function withDeadline(work, onLate) {
+  let timer = null;
+  const late = new Promise(function (resolve) {
+    timer = setTimeout(function () { onLate(); resolve(); }, EXTRAS_DEADLINE_MS);
+  });
+  return Promise.race([work, late]).then(function () { clearTimeout(timer); });
+}
+
+function loadSyncModule() {
+  try {
+    return require('../dist/scheduleSync');
+  } catch (_) {
+    return null;
+  }
+}
+
+function syncBlobName(principal) {
+  return 'schedules/sync/' + safeBlobKey((principal.emails && principal.emails[0]) || principal.userId) + '.json';
+}
+
+async function readJsonBlob(blob) {
+  if (!(await blob.exists())) return {};
+  const download = await blob.download();
+  try {
+    const parsed = JSON.parse(await streamToString(download.readableStreamBody));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+async function writeJsonBlob(blob, value) {
+  const payload = JSON.stringify(value);
+  await blob.upload(payload, Buffer.byteLength(payload), {
+    blobHTTPHeaders: { blobContentType: 'application/json' }
+  });
+}
+
 module.exports = async function (context, req) {
   if (req.method === 'OPTIONS') {
     context.res = { status: 204, headers: { 'Content-Type': 'application/json' } };
@@ -201,10 +266,44 @@ module.exports = async function (context, req) {
   }
 
   try {
-    const principal = readPrincipal(req);
+    const realPrincipal = readPrincipal(req);
+    let principal = realPrincipal;
     if (!principal) {
       json(context, 401, { configured: true, error: 'Sign in required' });
       return;
+    }
+
+    const allowedDomains = String(process.env.EMME_ALLOWED_EMAIL_DOMAINS || 'emmeco.org').toLowerCase().split(/[,;\s]+/).filter(Boolean);
+    const staffEmail = principal.emails.some(function (email) {
+      return allowedDomains.indexOf(email.split('@')[1] || '') !== -1;
+    });
+    if (!staffEmail) {
+      json(context, 403, { configured: true, error: 'This dashboard is only for Emme staff. Sign in with your @emmeco.org account.' });
+      return;
+    }
+
+    async function callerIsAdmin() {
+      try {
+        const auth = require('../dist/auth');
+        const result = await auth.resolveIsAdmin(realPrincipal.emails[0] || '');
+        return !!(result && result.isAdmin);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    // An admin can open any provider's schedule: everything below then works on that provider's own file.
+    const viewing = String((req.query && req.query.provider) || '').trim().toLowerCase();
+    if (viewing && realPrincipal.emails.indexOf(viewing) === -1) {
+      if (!/^[a-z0-9._+-]+@emmeco\.org$/.test(viewing)) {
+        json(context, 400, { configured: true, error: 'That is not an Emme email.' });
+        return;
+      }
+      if (!(await callerIsAdmin())) {
+        json(context, 403, { configured: true, error: 'Emme Admin access is required to open another provider’s schedule.' });
+        return;
+      }
+      principal = { userId: viewing, userDetails: viewing, emails: [viewing] };
     }
 
     const container = service.getContainerClient(CONTAINER);
@@ -212,6 +311,8 @@ module.exports = async function (context, req) {
     const personal = container.getBlockBlobClient(emailBlobName(principal));
     const previous = container.getBlockBlobClient(idBlobName(principal));
     const legacy = container.getBlockBlobClient(LEGACY_BLOB);
+    const syncBlob = container.getBlockBlobClient(syncBlobName(principal));
+    const lockKey = emailBlobName(principal);
     const ownerEmail = (principal.emails.find(function (email) { return /@emmeco\.org$/i.test(email); }) || principal.emails[0] || '');
 
     const rest = String((req.params && (req.params.rest || req.params.id)) || '')
@@ -237,6 +338,196 @@ module.exports = async function (context, req) {
         if (fromLegacy) return fromLegacy;
       }
       return emptyWorkspace();
+    }
+
+    async function pullFromSharePoint(workspace, force) {
+      // The dashboard schedule is the real one. The SharePoint workbook is a copy that is rewritten
+      // after each save, so edits made in it are not read back (set SCHEDULE_TWO_WAY_SYNC=1 to bring that back).
+      if (process.env.SCHEDULE_TWO_WAY_SYNC !== '1') return { workspace: workspace, status: 'skipped' };
+      const sync = loadSyncModule();
+      if (!sync || !ownerEmail || !workspace || !(workspace.boards || []).length) {
+        return { workspace: workspace, status: 'skipped' };
+      }
+      const now = Date.now();
+      if (!force && now - (lastPull.get(lockKey) || 0) < PULL_THROTTLE_MS) {
+        return { workspace: workspace, status: 'throttled' };
+      }
+      lastPull.set(lockKey, now);
+      const meta = await readJsonBlob(syncBlob);
+      const result = await sync.pullSchedule(workspace, ownerEmail, meta);
+      if (result.status === 'imported' && result.workspace) {
+        const next = normalizeWorkspace(result.workspace);
+        next.ownerEmail = ownerEmail;
+        next.updatedAt = new Date().toISOString();
+        next.version = (Number(workspace.version) || 0) + 1;
+        await writeWorkspace(personal, next, ownerEmail);
+        await writeJsonBlob(syncBlob, result.meta);
+        return { workspace: next, status: 'imported' };
+      }
+      if (JSON.stringify(result.meta || {}) !== JSON.stringify(meta)) {
+        await writeJsonBlob(syncBlob, result.meta);
+      }
+      return { workspace: workspace, status: result.status, error: result.error };
+    }
+
+    async function pullAndReconcile(loaded, force) {
+      const pulled = await pullFromSharePoint(loaded, force);
+      let workspace = pulled.workspace;
+      if (pulled.status === 'unchanged' || pulled.status === 'imported') {
+        const sync = loadSyncModule();
+        const meta = sync ? await readJsonBlob(syncBlob) : null;
+        if (sync && sync.needsPush(workspace, meta)) {
+          workspace = (await pushToSharePoint(workspace)).workspace;
+        }
+      }
+      return workspace;
+    }
+
+    async function bootstrapFromSharePoint() {
+      const sync = loadSyncModule();
+      if (!sync || !ownerEmail) return null;
+      const meta = await readJsonBlob(syncBlob);
+      const result = await sync.importInitialSchedule(ownerEmail, meta);
+      if (result.status !== 'imported' || !result.workspace) return null;
+      const next = normalizeWorkspace(result.workspace);
+      next.ownerEmail = ownerEmail;
+      next.updatedAt = new Date().toISOString();
+      next.version = 1;
+      await writeWorkspace(personal, next, ownerEmail);
+      await writeJsonBlob(syncBlob, result.meta);
+      return next;
+    }
+
+    async function pushToSharePoint(workspace) {
+      const sync = loadSyncModule();
+      if (!sync) {
+        try {
+          const workbook = require('../dist/scheduleWorkbook');
+          return { workspace: workspace, result: await workbook.syncScheduleWorkbook(workspace, ownerEmail) };
+        } catch (err) {
+          return { workspace: workspace, result: { ok: false, error: String((err && err.message) || 'SharePoint update failed').slice(0, 200) } };
+        }
+      }
+      let current = workspace;
+      let result = { ok: false, skipped: true };
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const meta = await readJsonBlob(syncBlob);
+        result = await sync.pushSchedule(current, ownerEmail, meta);
+        if (result.conflict) {
+          const pulled = await pullFromSharePoint(current, true);
+          current = pulled.workspace;
+          continue;
+        }
+        if (result.meta && JSON.stringify(result.meta) !== JSON.stringify(meta)) {
+          await writeJsonBlob(syncBlob, result.meta);
+        }
+        break;
+      }
+      if (result.conflict) result = { ok: false, error: 'The SharePoint schedule keeps changing. It will sync on the next save.' };
+      return { workspace: current, result: { ok: !!result.ok, skipped: result.skipped, path: result.path, error: result.error } };
+    }
+
+    if (rest === 'providers' && method === 'GET') {
+      // The admin's drop-down: every provider who has a schedule saved on the dashboard.
+      if (!(await callerIsAdmin())) {
+        json(context, 403, { configured: true, error: 'Emme Admin access is required.' });
+        return;
+      }
+      const found = [];
+      for await (const item of container.listBlobsFlat({ prefix: 'schedules/by-email/', includeMetadata: true })) {
+        const owner = String((item.metadata && item.metadata.owner) || '').toLowerCase();
+        if (/^[a-z0-9._+-]+@emmeco\.org$/.test(owner) && !found.some(function (p) { return p.email === owner; })) {
+          found.push({ email: owner, name: owner.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b[a-z]/g, function (c) { return c.toUpperCase(); }) });
+        }
+      }
+      await Promise.all(found.map(async function (provider) {
+        try {
+          const real = await require('../dist/graphClient').getUserDisplayName(provider.email);
+          if (real && real !== provider.email) provider.name = real;
+        } catch (_) { /* the name made from the email is used */ }
+      }));
+      found.sort(function (a, b) { return a.name.localeCompare(b.name); });
+      json(context, 200, { configured: true, providers: found });
+      return;
+    }
+
+    if (rest === 'providers' && method === 'POST') {
+      // An admin adds a provider who has no schedule on the dashboard yet. They get the standard schedule
+      // (Monday to Friday, 7 AM to 5 PM), and from then on they are in the drop-down. A schedule that already
+      // has anything in it is never replaced.
+      if (!(await callerIsAdmin())) {
+        json(context, 403, { configured: true, error: 'Emme Admin access is required.' });
+        return;
+      }
+      let body = req.body;
+      if (typeof body === 'string') {
+        try { body = JSON.parse(body); } catch (_) { body = {}; }
+      }
+      const email = String((body && body.email) || '').trim().toLowerCase();
+      if (!/^[a-z0-9._+-]+@emmeco\.org$/.test(email)) {
+        json(context, 400, { configured: true, error: 'Enter the provider’s full Emme email, such as name@emmeco.org.' });
+        return;
+      }
+      const graph = require('../dist/graphClient');
+      if (!(await graph.userExists(email))) {
+        json(context, 404, { configured: true, error: 'No Emme account was found for ' + email + '. Check the spelling.' });
+        return;
+      }
+      const target = container.getBlockBlobClient(emailBlobName({ userId: email, emails: [email] }));
+      let created = false;
+      const existing = await readWorkspace(target);
+      if (!existing || !hasProviderData(existing)) {
+        const fresh = normalizeWorkspace(require('../dist/scheduleWorkbook').templateWorkspace());
+        fresh.ownerEmail = email;
+        fresh.updatedAt = new Date().toISOString();
+        fresh.version = existing ? (Number(existing.version) || 0) + 1 : 1;
+        await writeWorkspace(target, fresh, email);
+        created = true;
+      }
+      const name = await graph.getUserDisplayName(email);
+      json(context, created ? 201 : 200, { configured: true, created: created, provider: { email: email, name: name || email } });
+      return;
+    }
+
+    if (rest === 'download' && method === 'POST') {
+      // An Excel copy of the schedule on screen, for the Download button. Nothing in SharePoint changes.
+      let body = req.body;
+      if (typeof body === 'string') {
+        try { body = JSON.parse(body); } catch (_) { body = {}; }
+      }
+      const shown = normalizeWorkspace((body && body.workspace) || body || {});
+      const book = await require('../dist/scheduleWorkbook').downloadScheduleWorkbook(shown, ownerEmail);
+      context.res = {
+        status: 200,
+        isRaw: true,
+        headers: {
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Content-Disposition': 'attachment; filename="' + String(book.fileName).replace(/[^\w .()-]/g, '_') + '"',
+          'Cache-Control': 'no-store'
+        },
+        body: book.bytes
+      };
+      return;
+    }
+
+    if (rest === 'folder-file' && method === 'POST') {
+      // The old schedule that still lives in the provider's folder in Provider Schedules. The file is handed to the
+      // page as it is (read only, never changed); the page reads whatever layout it has.
+      const sync = loadSyncModule();
+      if (!sync || !ownerEmail) {
+        json(context, 503, { configured: true, error: 'SharePoint is not available for schedules.' });
+        return;
+      }
+      const found = await sync.readProviderWorkbook(ownerEmail);
+      if (found.status !== 'found') {
+        const reason = found.status === 'no-file'
+          ? 'No schedule file was found for ' + ownerEmail + ' in the Provider Schedules folder.'
+          : (found.error || 'The Provider Schedules folder could not be read.');
+        json(context, found.status === 'no-file' ? 404 : 502, { configured: true, error: reason });
+        return;
+      }
+      json(context, 200, { configured: true, fileName: found.fileName, path: found.path, data: Buffer.from(found.bytes).toString('base64') });
+      return;
     }
 
     if (rest === 'share' && method === 'POST') {
@@ -286,7 +577,11 @@ module.exports = async function (context, req) {
     }
 
     if (method === 'GET' && rest === 'meta') {
-      const workspace = await loadForProvider();
+      const workspace = await withLock(lockKey, async function () {
+        const loaded = await loadForProvider();
+        // SharePoint is only a copy. If it cannot be reached, the saved schedule is still the answer.
+        try { return await pullAndReconcile(loaded, false); } catch (_) { return loaded; }
+      });
       json(context, 200, {
         configured: true,
         exists: hasProviderData(workspace) || (workspace.boards || []).length > 0,
@@ -296,7 +591,19 @@ module.exports = async function (context, req) {
     }
 
     if (method === 'GET') {
-      const workspace = await loadForProvider();
+      const workspace = await withLock(lockKey, async function () {
+        const loaded = await loadForProvider();
+        // SharePoint is only a copy. If it cannot be reached, the saved schedule is still the answer.
+        try {
+          if (!(loaded.boards || []).length) {
+            const fromSheet = await bootstrapFromSharePoint();
+            if (fromSheet) return fromSheet;
+          }
+          return await pullAndReconcile(loaded, true);
+        } catch (_) {
+          return loaded;
+        }
+      });
       json(context, 200, { configured: true, workspace: workspace, owner: ownerEmail });
       return;
     }
@@ -308,38 +615,78 @@ module.exports = async function (context, req) {
       }
       body = body || {};
       const incoming = body.workspace || body;
-      const workspace = normalizeWorkspace(incoming);
-      workspace.ownerEmail = ownerEmail;
-      workspace.updatedAt = new Date().toISOString();
-      workspace.version = (Number(workspace.version) || 0) + 1;
-      await writeWorkspace(personal, workspace, ownerEmail);
-      let sharePoint = { ok: false, skipped: true };
+      const baseCopy = body.base && typeof body.base === 'object' ? body.base : null;
+      const outcome = await withLock(lockKey, async function () {
+        // The provider's schedule is saved first, from what is already stored. SharePoint
+        // comes after and is only a copy, so it can be slow, down, or wrong without ever
+        // stopping a provider from saving.
+        const hasStored = await personal.exists();
+        const current = hasStored ? await loadForProvider() : null;
+
+        let workspace = normalizeWorkspace(incoming);
+        let merged = false;
+        if (current && baseCopy && Number(baseCopy.version) !== Number(current.version)) {
+          workspace = normalizeWorkspace(scheduleMerge.merge(baseCopy, workspace, current));
+          merged = true;
+        }
+        workspace.ownerEmail = ownerEmail;
+        workspace.updatedAt = new Date().toISOString();
+        workspace.version = (current ? Number(current.version) || 0 : 0) + 1;
+        await writeWorkspace(personal, workspace, ownerEmail);
+
+        let sharePoint = { ok: false, skipped: true };
+        try {
+          // Pick up anything an administrator changed in the workbook, then write this save to it.
+          if (hasStored) {
+            const pulled = await pullFromSharePoint(workspace, true);
+            workspace = pulled.workspace;
+            if (pulled.status === 'imported') merged = true;
+          }
+          const pushed = await pushToSharePoint(workspace);
+          workspace = pushed.workspace;
+          sharePoint = pushed.result;
+        } catch (err) {
+          sharePoint = { ok: false, error: String((err && err.message) || 'SharePoint update failed').slice(0, 200) };
+        }
+        return { workspace: workspace, merged: merged, sharePoint: sharePoint };
+      });
+      const workspace = outcome.workspace;
       let mileage = { ok: false, skipped: true };
-      try {
-        const workbook = require('../dist/scheduleWorkbook');
-        sharePoint = await workbook.syncScheduleWorkbook(workspace, ownerEmail);
-      } catch (err) {
-        sharePoint = { ok: false, error: String((err && err.message) || 'SharePoint update failed').slice(0, 200) };
-      }
-      try {
-        const mileageBook = require('../dist/mileageWorkbook');
-        mileage = await mileageBook.syncMileageWorkbook(workspace, ownerEmail);
-      } catch (err) {
-        mileage = { ok: false, error: String((err && err.message) || 'Mileage update failed').slice(0, 200) };
-      }
       let oneDrive = { ok: false, skipped: true };
-      try {
-        const drive = require('../microsoft/oneDrive');
-        oneDrive = await drive.saveProviderFile(
-          ownerEmail,
-          'Schedule.json',
-          Buffer.from(JSON.stringify(workspace)),
-          'application/json'
-        );
-      } catch (err) {
-        oneDrive = { ok: false, error: String((err && err.message) || 'OneDrive save failed').slice(0, 220) };
-      }
-      json(context, 200, { configured: true, workspace: workspace, owner: ownerEmail, sharePoint: sharePoint, mileage: mileage, oneDrive: oneDrive });
+      // The mileage workbook and the OneDrive copy are extras too. Each gets a time limit,
+      // so a slow one is reported as not done instead of making the save wait.
+      await Promise.all([
+        withDeadline((async function () {
+          try {
+            const mileageBook = require('../dist/mileageWorkbook');
+            mileage = await mileageBook.syncMileageWorkbook(workspace, ownerEmail);
+          } catch (err) {
+            mileage = { ok: false, error: String((err && err.message) || 'Mileage update failed').slice(0, 200) };
+          }
+        })(), function () { mileage = { ok: false, error: 'The mileage workbook did not answer in time.' }; }),
+        withDeadline((async function () {
+          try {
+            const drive = require('../microsoft/oneDrive');
+            oneDrive = await drive.saveProviderFile(
+              ownerEmail,
+              'Schedule.json',
+              Buffer.from(JSON.stringify(workspace)),
+              'application/json'
+            );
+          } catch (err) {
+            oneDrive = { ok: false, error: String((err && err.message) || 'OneDrive save failed').slice(0, 220) };
+          }
+        })(), function () { oneDrive = { ok: false, error: 'OneDrive did not answer in time.' }; })
+      ]);
+      json(context, 200, {
+        configured: true,
+        workspace: workspace,
+        merged: outcome.merged,
+        owner: ownerEmail,
+        sharePoint: outcome.sharePoint,
+        mileage: mileage,
+        oneDrive: oneDrive
+      });
       return;
     }
 

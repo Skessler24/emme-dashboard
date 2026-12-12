@@ -19,6 +19,40 @@ export function graphIsConfigured(): boolean {
   return graphConfigured();
 }
 
+/**
+ * Every call to Microsoft goes through here. A call that takes too long is cut off,
+ * and after a call fails to connect, further calls fail at once for a short while.
+ * Without this, one slow or unreachable Microsoft service made every schedule save
+ * wait until the web host gave up, so nothing was saved.
+ */
+let graphDownUntil = 0;
+
+function graphTimeoutMs(): number {
+  return Number(process.env.GRAPH_TIMEOUT_MS) || 10000;
+}
+
+function graphPauseMs(): number {
+  const set = process.env.GRAPH_PAUSE_MS;
+  return set === undefined || set === '' ? 30000 : Number(set) || 0;
+}
+
+/** Forgets a recent connection failure. Used by tests. */
+export function resetGraphBreaker(): void {
+  graphDownUntil = 0;
+}
+
+async function graphFetch(url: string, init?: RequestInit): Promise<Response> {
+  if (Date.now() < graphDownUntil) {
+    throw new GraphError(503, 'Microsoft 365 is not answering right now. It will be tried again shortly.');
+  }
+  try {
+    return await fetch(url, Object.assign({}, init || {}, { signal: AbortSignal.timeout(graphTimeoutMs()) }));
+  } catch (_) {
+    graphDownUntil = Date.now() + graphPauseMs();
+    throw new GraphError(503, 'Microsoft 365 did not answer in time.');
+  }
+}
+
 async function appToken(): Promise<string> {
   const cfg = getConfig();
   if (!cfg.graphClientSecret) {
@@ -31,7 +65,7 @@ async function appToken(): Promise<string> {
     scope: 'https://graph.microsoft.com/.default',
     grant_type: 'client_credentials',
   });
-  const res = await fetch('https://login.microsoftonline.com/' + cfg.graphTenantId + '/oauth2/v2.0/token', {
+  const res = await graphFetch('https://login.microsoftonline.com/' + cfg.graphTenantId + '/oauth2/v2.0/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
@@ -54,7 +88,7 @@ function toUrl(path: string): string {
 
 export async function graphGet(path: string, extraHeaders?: Record<string, string>): Promise<any> {
   const token = await appToken();
-  const res = await fetch(toUrl(path), {
+  const res = await graphFetch(toUrl(path), {
     headers: Object.assign({ Authorization: 'Bearer ' + token, Accept: 'application/json' }, extraHeaders || {}),
   });
   if (res.status === 204) return null;
@@ -68,7 +102,7 @@ export async function graphGet(path: string, extraHeaders?: Record<string, strin
 
 export async function graphGetBytes(path: string): Promise<Uint8Array> {
   const token = await appToken();
-  const res = await fetch(toUrl(path), {
+  const res = await graphFetch(toUrl(path), {
     headers: { Authorization: 'Bearer ' + token },
   });
   if (!res.ok) {
@@ -79,7 +113,7 @@ export async function graphGetBytes(path: string): Promise<Uint8Array> {
 
 export async function graphGetText(path: string): Promise<string> {
   const token = await appToken();
-  const res = await fetch(toUrl(path), {
+  const res = await graphFetch(toUrl(path), {
     headers: { Authorization: 'Bearer ' + token },
   });
   if (!res.ok) {
@@ -93,9 +127,10 @@ export async function graphSend(path: string, options: {
   jsonBody?: unknown;
   rawBody?: Uint8Array;
   contentType?: string;
+  headers?: Record<string, string>;
 }): Promise<any> {
   const token = await appToken();
-  const headers: Record<string, string> = { Authorization: 'Bearer ' + token };
+  const headers: Record<string, string> = Object.assign({ Authorization: 'Bearer ' + token }, options.headers || {});
   let body: BodyInit | undefined;
   if (options.rawBody) {
     headers['Content-Type'] = options.contentType || 'application/octet-stream';
@@ -106,7 +141,7 @@ export async function graphSend(path: string, options: {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(options.jsonBody);
   }
-  const res = await fetch(toUrl(path), { method: options.method, headers, body });
+  const res = await graphFetch(toUrl(path), { method: options.method, headers, body });
   if (res.status === 204) return null;
   const text = await res.text();
   let data: any = {};
@@ -133,6 +168,63 @@ export async function getSharePointSiteId(): Promise<string> {
   return siteIdCache;
 }
 
+const LEGACY_PERSONAL_SITE = '/sites/emmeco031-my.sharepoint.com:/personal/jenriat_emmeco_org';
+
+/** The shared Emme site from the Azure settings, then Jenny's old OneDrive, which is only used until the folders are moved. */
+export async function knownSites(): Promise<{ shared: string; personal: string }> {
+  let shared = '';
+  let personal = '';
+  try { shared = await getSharePointSiteId(); } catch (_) { /* not configured or not reachable */ }
+  try {
+    const found = await graphGet(LEGACY_PERSONAL_SITE + '?$select=id');
+    personal = found && found.id ? String(found.id) : '';
+  } catch (_) { /* the legacy library is optional */ }
+  return { shared, personal };
+}
+
+export async function candidateSiteIds(): Promise<string[]> {
+  const sites = await knownSites();
+  const ids: string[] = [];
+  if (sites.shared) ids.push(sites.shared);
+  if (sites.personal && ids.indexOf(sites.personal) === -1) ids.push(sites.personal);
+  return ids;
+}
+
+const SITE_MEMORY_MS = 5 * 60 * 1000;
+const folderSites = new Map<string, { siteId: string; expires: number }>();
+
+/** Forgets every remembered answer to "which site holds this folder". Used by tests. */
+export function forgetFolderSites(): void {
+  folderSites.clear();
+}
+
+/**
+ * Finds which site holds a fixed folder: the shared Emme site first, then the
+ * old personal library. The answer is remembered for a few minutes only, so a
+ * folder that is moved is found again without restarting anything. When the
+ * folder is on neither site, the first site is returned but never remembered,
+ * so the next request looks again.
+ */
+export async function siteHoldingFolder(segments: string[], notConfigured: string): Promise<string> {
+  const key = segments.join('/');
+  const hit = folderSites.get(key);
+  if (hit && hit.expires > Date.now()) return hit.siteId;
+  const tries = await candidateSiteIds();
+  if (!tries.length) throw new GraphError(503, notConfigured);
+  const folder = segments.map(encodeURIComponent).join('/');
+  for (let i = 0; i < tries.length; i++) {
+    try {
+      await graphGet('/sites/' + tries[i] + '/drive/root:/' + folder + ':/children?$select=name&$top=1');
+      folderSites.set(key, { siteId: tries[i], expires: Date.now() + SITE_MEMORY_MS });
+      return tries[i];
+    } catch (err) {
+      if (err instanceof GraphError && (err.status === 401 || err.status === 403 || err.status === 404)) continue;
+      throw err;
+    }
+  }
+  return tries[0];
+}
+
 const nameCache = new Map<string, { name: string; expires: number }>();
 
 export async function getUserDisplayName(email: string): Promise<string> {
@@ -147,6 +239,22 @@ export async function getUserDisplayName(email: string): Promise<string> {
     return name;
   } catch (_) {
     return key;
+  }
+}
+
+/**
+ * False only when Microsoft says there is no such account. If Microsoft cannot be asked (not set up, or a
+ * temporary failure), the answer is true so a provider can still be added.
+ */
+export async function userExists(email: string): Promise<boolean> {
+  const key = email.trim().toLowerCase();
+  if (!key) return false;
+  if (!graphConfigured()) return true;
+  try {
+    await graphGet('/users/' + encodeURIComponent(key) + '?$select=id');
+    return true;
+  } catch (err) {
+    return !(err instanceof GraphError && err.status === 404);
   }
 }
 

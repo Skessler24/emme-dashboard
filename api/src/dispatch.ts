@@ -1,22 +1,16 @@
-import { automationAuthorized, readPrincipal, requireAdmin, requireUser, resolveIsAdmin } from './auth';
+import { NOT_EMME_MESSAGE, automationAuthorized, emailAllowed, readPrincipal, requireAdmin, requireUser, resolveIsAdmin } from './auth';
 import { GraphError } from './graphClient';
 import { IntakeQError, complianceByStaff, getCancellations, getInvoices, getNoteSummaries } from './intakeQService';
 import { asText, FnContext, HttpRequest, json, methodOf, queryOf, readBody, restParts } from './http';
 import { addAlert, addMessage, endAlert, listAlerts, listMessages, markSeen, replyToMessage, unreadCount } from './conversationStore';
-import {
-  approveClientMileageZone,
-  approveMileageZone,
-  canApproveMileageZone,
-  confirmMileageRow,
-  syncAllMileageLogs,
-} from './mileageWorkbook';
-import {
-  listReflectiveSupervisionDocs,
-  reflectiveSupervisionForProvider,
-  saveReflectiveSupervisionDate,
-  searchProviderLibraries,
-} from './providerSetup';
-import { availabilityForWindow, upcomingSpotsFromWorkspaces } from './schedulingService';
+import { expectationsAction, expectationsError, expectationsView } from './expectationsApi';
+import { confirmMileageRow, syncAllMileageLogs } from './mileageWorkbook';
+import { listObservationProcess, searchProviderLibraries } from './providerSetup';
+import { handleReflectiveRequest } from './reflectiveRequest';
+import { handleReferrals } from './referralsService';
+import { availabilityForWindow, openingsFromDashboard } from './schedulingService';
+import { createScheduleFromTemplate } from './scheduleWorkbook';
+import { checkSetup, createMissingLists } from './siteSetup';
 import {
   LISTS,
   createItem,
@@ -24,7 +18,6 @@ import {
   listFolder,
   listItems,
   onboardingFolders,
-  readLatestScheduleSummaries,
   updateItem,
   uploadEmployeeFile,
 } from './sharepointService';
@@ -84,13 +77,16 @@ async function me(context: FnContext, req: HttpRequest): Promise<void> {
     json(context, 401, { isAdmin: false, error: 'Sign in required' });
     return;
   }
+  if (!emailAllowed(principal.email)) {
+    json(context, 403, { isAdmin: false, error: NOT_EMME_MESSAGE });
+    return;
+  }
   const admin = await resolveIsAdmin(principal.email);
   json(context, 200, {
     isAdmin: admin.isAdmin,
     email: principal.email,
     name: principal.name,
     adminCheck: admin.check,
-    canApproveMileageZone: canApproveMileageZone(principal.email),
   });
 }
 
@@ -113,6 +109,18 @@ async function onboarding(context: FnContext, req: HttpRequest): Promise<void> {
       const message = err instanceof Error ? err.message : 'Could not search SharePoint folders';
       const status = err instanceof GraphError ? err.status : 502;
       json(context, status === 400 ? 400 : 502, { error: message.slice(0, 200) });
+    }
+    return;
+  }
+  if (verb === 'POST' && parts[1] === 'schedule-template') {
+    // The "Create schedule from template" button. It only ever adds a missing file; it never replaces one.
+    const body = readBody(req);
+    try {
+      const result = await createScheduleFromTemplate(employeeId, asText(body.employeeName, 80));
+      json(context, result.ok ? 200 : 409, result.ok ? result : Object.assign({ error: result.message }, result));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not create the schedule file';
+      json(context, 502, { ok: false, created: false, error: message.slice(0, 200), message: message.slice(0, 200) });
     }
     return;
   }
@@ -164,31 +172,7 @@ async function onboarding(context: FnContext, req: HttpRequest): Promise<void> {
 async function referrals(context: FnContext, req: HttpRequest): Promise<void> {
   const admin = await requireAdmin(context, req);
   if (!admin) return;
-  const verb = methodOf(req);
-  if (verb === 'GET') {
-    const items = await listItems(LISTS.referrals);
-    json(context, 200, { referrals: items.map(publicItem) });
-    return;
-  }
-  if (verb === 'POST') {
-    const body = readBody(req);
-    const referrerName = asText(body.referrerName, 200);
-    if (!referrerName) {
-      json(context, 400, { error: 'referrerName is required' });
-      return;
-    }
-    const created = await createItem(LISTS.referrals, {
-      Title: referrerName.slice(0, 250),
-      ReferrerName: referrerName,
-      ReceivedOn: asText(body.receivedOn, 40) || new Date().toISOString(),
-      Status: asText(body.status, 40) || 'New',
-      AssignedTo: asText(body.assignedTo, 200),
-      Notes: asText(body.notes, 4000),
-    });
-    json(context, 201, { referral: publicItem(created) });
-    return;
-  }
-  json(context, 405, { error: 'Method not allowed' });
+  await handleReferrals(context, req, { email: admin.email, name: admin.name });
 }
 
 async function trainings(context: FnContext, req: HttpRequest): Promise<void> {
@@ -374,6 +358,19 @@ async function staffMessages(context: FnContext, req: HttpRequest): Promise<void
 async function mileage(context: FnContext, req: HttpRequest): Promise<void> {
   const verb = methodOf(req);
   if (verb === 'GET') {
+    const part = queryOf(req, 'part');
+    if (part === 'expectations' || part === 'email') {
+      const user = await requireUser(context, req);
+      if (!user) return;
+      const admin = await resolveIsAdmin(user.email);
+      try {
+        json(context, 200, await expectationsView(user, admin.isAdmin, part));
+      } catch (err) {
+        const parsed = expectationsError(err);
+        json(context, parsed.status, { error: parsed.message });
+      }
+      return;
+    }
     const admin = await requireAdmin(context, req);
     if (!admin) return;
     const result = await syncAllMileageLogs();
@@ -382,6 +379,19 @@ async function mileage(context: FnContext, req: HttpRequest): Promise<void> {
   }
   if (verb === 'POST') {
     const body = readBody(req);
+    if (typeof body.action === 'string' && body.action.indexOf('expectations-') === 0) {
+      const automated = body.action === 'expectations-sync' && automationAuthorized(req);
+      const user = automated ? { email: 'automation@emmeco.org', name: 'Power Automate', userId: 'automation' } : await requireUser(context, req);
+      if (!user) return;
+      const admin = automated ? { isAdmin: true } : await resolveIsAdmin(user.email);
+      try {
+        json(context, 200, await expectationsAction(user, admin.isAdmin, body));
+      } catch (err) {
+        const parsed = expectationsError(err);
+        json(context, parsed.status, { error: parsed.message });
+      }
+      return;
+    }
     if (body.sync === true) {
       if (!automationAuthorized(req)) {
         const admin = await requireAdmin(context, req);
@@ -396,25 +406,6 @@ async function mileage(context: FnContext, req: HttpRequest): Promise<void> {
       if (!admin) return;
       const result = await confirmMileageRow(asText(body.staffEmail, 200), asText(body.appointmentId, 80));
       json(context, result.ok ? 200 : 400, result);
-      return;
-    }
-    if (body.action === 'approve-zone') {
-      const admin = await requireAdmin(context, req);
-      if (!admin) return;
-      if (!canApproveMileageZone(admin.email)) {
-        json(context, 403, { error: 'Only Jenny or SB can approve travel outside the 5-mile zone.' });
-        return;
-      }
-      const staffEmail = asText(body.staffEmail, 200);
-      const appointmentId = asText(body.appointmentId, 80);
-      const clientName = asText(body.clientName, 200);
-      const rowResult = await approveMileageZone(staffEmail, appointmentId);
-      if (!rowResult.ok) {
-        json(context, 400, rowResult);
-        return;
-      }
-      if (clientName) await approveClientMileageZone(staffEmail, clientName);
-      json(context, 200, { ok: true });
       return;
     }
     const automated = automationAuthorized(req);
@@ -620,50 +611,51 @@ async function scheduling(context: FnContext, req: HttpRequest): Promise<void> {
   if (action === 'openings') {
     const admin = await requireAdmin(context, req);
     if (!admin) return;
-    const files = await readLatestScheduleSummaries();
-    const spots = await upcomingSpotsFromWorkspaces(30);
-    json(context, 200, {
-      source: 'sharepoint-schedule-summaries',
-      staff: files,
-      openingSoon: spots,
-    });
+    // Read from the schedules saved on the dashboard, not from SharePoint spreadsheets.
+    const found = await openingsFromDashboard();
+    if (!found.configured) {
+      json(context, 503, { configured: false, error: 'Scheduling storage is not configured. Set AZURE_STORAGE_CONNECTION_STRING.' });
+      return;
+    }
+    json(context, 200, { source: 'emme-dashboard-schedules', staff: found.staff });
     return;
   }
   json(context, 404, { error: 'Not found' });
 }
 
 async function reflectiveSupervision(context: FnContext, req: HttpRequest): Promise<void> {
-  const verb = methodOf(req);
-  const parts = restParts(req);
-  if (verb === 'GET' && parts[0] === 'me') {
-    const user = await requireUser(context, req);
-    if (!user) return;
-    const mine = await reflectiveSupervisionForProvider(user.email, user.name);
-    json(context, 200, { source: 'sharepoint', document: mine });
+  if (queryOf(req, 'part')) {
+    await handleReflectiveRequest(context, req);
     return;
   }
+  const admin = await requireAdmin(context, req);
+  if (!admin) return;
+  if (methodOf(req) !== 'GET') {
+    json(context, 405, { error: 'Method not allowed' });
+    return;
+  }
+  const raw = queryOf(req, 'path');
+  const relative = raw.split('/').filter(Boolean);
+  const folder = await listObservationProcess(relative);
+  json(context, 200, {
+    source: 'sharepoint',
+    path: folder.path,
+    webUrl: folder.webUrl,
+    items: folder.items,
+  });
+}
+
+async function setup(context: FnContext, req: HttpRequest): Promise<void> {
+  const admin = await requireAdmin(context, req);
+  if (!admin) return;
+  const verb = methodOf(req);
   if (verb === 'GET') {
-    const admin = await requireAdmin(context, req);
-    if (!admin) return;
-    const docs = await listReflectiveSupervisionDocs();
-    json(context, 200, {
-      source: 'sharepoint',
-      documents: docs.documents,
-      folderUrl: docs.folderUrl,
-      path: docs.path,
-    });
+    json(context, 200, await checkSetup());
     return;
   }
   if (verb === 'POST') {
-    const admin = await requireAdmin(context, req);
-    if (!admin) return;
-    const body = readBody(req);
-    const result = await saveReflectiveSupervisionDate(
-      asText(body.documentKey || body.name, 240),
-      asText(body.nextDate, 40),
-      asText(body.staffEmail, 200),
-    );
-    json(context, result.ok ? 200 : 400, result);
+    const created = await createMissingLists();
+    json(context, 200, { ok: true, created, status: await checkSetup() });
     return;
   }
   json(context, 405, { error: 'Method not allowed' });
@@ -683,6 +675,7 @@ const AREAS: Record<string, (context: FnContext, req: HttpRequest) => Promise<vo
   billing,
   scheduling,
   'reflective-supervision': reflectiveSupervision,
+  setup,
 };
 
 export async function dispatch(context: FnContext, req: HttpRequest, area: string): Promise<void> {

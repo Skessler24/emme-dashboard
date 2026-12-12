@@ -6,9 +6,14 @@ const graphClient_1 = require("./graphClient");
 const intakeQService_1 = require("./intakeQService");
 const http_1 = require("./http");
 const conversationStore_1 = require("./conversationStore");
+const expectationsApi_1 = require("./expectationsApi");
 const mileageWorkbook_1 = require("./mileageWorkbook");
 const providerSetup_1 = require("./providerSetup");
+const reflectiveRequest_1 = require("./reflectiveRequest");
+const referralsService_1 = require("./referralsService");
 const schedulingService_1 = require("./schedulingService");
+const scheduleWorkbook_1 = require("./scheduleWorkbook");
+const siteSetup_1 = require("./siteSetup");
 const sharepointService_1 = require("./sharepointService");
 function denverToday() {
     return new Intl.DateTimeFormat('en-CA', {
@@ -59,13 +64,16 @@ async function me(context, req) {
         (0, http_1.json)(context, 401, { isAdmin: false, error: 'Sign in required' });
         return;
     }
+    if (!(0, auth_1.emailAllowed)(principal.email)) {
+        (0, http_1.json)(context, 403, { isAdmin: false, error: auth_1.NOT_EMME_MESSAGE });
+        return;
+    }
     const admin = await (0, auth_1.resolveIsAdmin)(principal.email);
     (0, http_1.json)(context, 200, {
         isAdmin: admin.isAdmin,
         email: principal.email,
         name: principal.name,
         adminCheck: admin.check,
-        canApproveMileageZone: (0, mileageWorkbook_1.canApproveMileageZone)(principal.email),
     });
 }
 async function onboarding(context, req) {
@@ -89,6 +97,19 @@ async function onboarding(context, req) {
             const message = err instanceof Error ? err.message : 'Could not search SharePoint folders';
             const status = err instanceof graphClient_1.GraphError ? err.status : 502;
             (0, http_1.json)(context, status === 400 ? 400 : 502, { error: message.slice(0, 200) });
+        }
+        return;
+    }
+    if (verb === 'POST' && parts[1] === 'schedule-template') {
+        // The "Create schedule from template" button. It only ever adds a missing file; it never replaces one.
+        const body = (0, http_1.readBody)(req);
+        try {
+            const result = await (0, scheduleWorkbook_1.createScheduleFromTemplate)(employeeId, (0, http_1.asText)(body.employeeName, 80));
+            (0, http_1.json)(context, result.ok ? 200 : 409, result.ok ? result : Object.assign({ error: result.message }, result));
+        }
+        catch (err) {
+            const message = err instanceof Error ? err.message : 'Could not create the schedule file';
+            (0, http_1.json)(context, 502, { ok: false, created: false, error: message.slice(0, 200), message: message.slice(0, 200) });
         }
         return;
     }
@@ -140,31 +161,7 @@ async function referrals(context, req) {
     const admin = await (0, auth_1.requireAdmin)(context, req);
     if (!admin)
         return;
-    const verb = (0, http_1.methodOf)(req);
-    if (verb === 'GET') {
-        const items = await (0, sharepointService_1.listItems)(sharepointService_1.LISTS.referrals);
-        (0, http_1.json)(context, 200, { referrals: items.map(publicItem) });
-        return;
-    }
-    if (verb === 'POST') {
-        const body = (0, http_1.readBody)(req);
-        const referrerName = (0, http_1.asText)(body.referrerName, 200);
-        if (!referrerName) {
-            (0, http_1.json)(context, 400, { error: 'referrerName is required' });
-            return;
-        }
-        const created = await (0, sharepointService_1.createItem)(sharepointService_1.LISTS.referrals, {
-            Title: referrerName.slice(0, 250),
-            ReferrerName: referrerName,
-            ReceivedOn: (0, http_1.asText)(body.receivedOn, 40) || new Date().toISOString(),
-            Status: (0, http_1.asText)(body.status, 40) || 'New',
-            AssignedTo: (0, http_1.asText)(body.assignedTo, 200),
-            Notes: (0, http_1.asText)(body.notes, 4000),
-        });
-        (0, http_1.json)(context, 201, { referral: publicItem(created) });
-        return;
-    }
-    (0, http_1.json)(context, 405, { error: 'Method not allowed' });
+    await (0, referralsService_1.handleReferrals)(context, req, { email: admin.email, name: admin.name });
 }
 async function trainings(context, req) {
     const admin = await (0, auth_1.requireAdmin)(context, req);
@@ -363,6 +360,21 @@ async function staffMessages(context, req) {
 async function mileage(context, req) {
     const verb = (0, http_1.methodOf)(req);
     if (verb === 'GET') {
+        const part = (0, http_1.queryOf)(req, 'part');
+        if (part === 'expectations' || part === 'email') {
+            const user = await (0, auth_1.requireUser)(context, req);
+            if (!user)
+                return;
+            const admin = await (0, auth_1.resolveIsAdmin)(user.email);
+            try {
+                (0, http_1.json)(context, 200, await (0, expectationsApi_1.expectationsView)(user, admin.isAdmin, part));
+            }
+            catch (err) {
+                const parsed = (0, expectationsApi_1.expectationsError)(err);
+                (0, http_1.json)(context, parsed.status, { error: parsed.message });
+            }
+            return;
+        }
         const admin = await (0, auth_1.requireAdmin)(context, req);
         if (!admin)
             return;
@@ -372,6 +384,21 @@ async function mileage(context, req) {
     }
     if (verb === 'POST') {
         const body = (0, http_1.readBody)(req);
+        if (typeof body.action === 'string' && body.action.indexOf('expectations-') === 0) {
+            const automated = body.action === 'expectations-sync' && (0, auth_1.automationAuthorized)(req);
+            const user = automated ? { email: 'automation@emmeco.org', name: 'Power Automate', userId: 'automation' } : await (0, auth_1.requireUser)(context, req);
+            if (!user)
+                return;
+            const admin = automated ? { isAdmin: true } : await (0, auth_1.resolveIsAdmin)(user.email);
+            try {
+                (0, http_1.json)(context, 200, await (0, expectationsApi_1.expectationsAction)(user, admin.isAdmin, body));
+            }
+            catch (err) {
+                const parsed = (0, expectationsApi_1.expectationsError)(err);
+                (0, http_1.json)(context, parsed.status, { error: parsed.message });
+            }
+            return;
+        }
         if (body.sync === true) {
             if (!(0, auth_1.automationAuthorized)(req)) {
                 const admin = await (0, auth_1.requireAdmin)(context, req);
@@ -388,27 +415,6 @@ async function mileage(context, req) {
                 return;
             const result = await (0, mileageWorkbook_1.confirmMileageRow)((0, http_1.asText)(body.staffEmail, 200), (0, http_1.asText)(body.appointmentId, 80));
             (0, http_1.json)(context, result.ok ? 200 : 400, result);
-            return;
-        }
-        if (body.action === 'approve-zone') {
-            const admin = await (0, auth_1.requireAdmin)(context, req);
-            if (!admin)
-                return;
-            if (!(0, mileageWorkbook_1.canApproveMileageZone)(admin.email)) {
-                (0, http_1.json)(context, 403, { error: 'Only Jenny or SB can approve travel outside the 5-mile zone.' });
-                return;
-            }
-            const staffEmail = (0, http_1.asText)(body.staffEmail, 200);
-            const appointmentId = (0, http_1.asText)(body.appointmentId, 80);
-            const clientName = (0, http_1.asText)(body.clientName, 200);
-            const rowResult = await (0, mileageWorkbook_1.approveMileageZone)(staffEmail, appointmentId);
-            if (!rowResult.ok) {
-                (0, http_1.json)(context, 400, rowResult);
-                return;
-            }
-            if (clientName)
-                await (0, mileageWorkbook_1.approveClientMileageZone)(staffEmail, clientName);
-            (0, http_1.json)(context, 200, { ok: true });
             return;
         }
         const automated = (0, auth_1.automationAuthorized)(req);
@@ -622,48 +628,51 @@ async function scheduling(context, req) {
         const admin = await (0, auth_1.requireAdmin)(context, req);
         if (!admin)
             return;
-        const files = await (0, sharepointService_1.readLatestScheduleSummaries)();
-        const spots = await (0, schedulingService_1.upcomingSpotsFromWorkspaces)(30);
-        (0, http_1.json)(context, 200, {
-            source: 'sharepoint-schedule-summaries',
-            staff: files,
-            openingSoon: spots,
-        });
+        // Read from the schedules saved on the dashboard, not from SharePoint spreadsheets.
+        const found = await (0, schedulingService_1.openingsFromDashboard)();
+        if (!found.configured) {
+            (0, http_1.json)(context, 503, { configured: false, error: 'Scheduling storage is not configured. Set AZURE_STORAGE_CONNECTION_STRING.' });
+            return;
+        }
+        (0, http_1.json)(context, 200, { source: 'emme-dashboard-schedules', staff: found.staff });
         return;
     }
     (0, http_1.json)(context, 404, { error: 'Not found' });
 }
 async function reflectiveSupervision(context, req) {
-    const verb = (0, http_1.methodOf)(req);
-    const parts = (0, http_1.restParts)(req);
-    if (verb === 'GET' && parts[0] === 'me') {
-        const user = await (0, auth_1.requireUser)(context, req);
-        if (!user)
-            return;
-        const mine = await (0, providerSetup_1.reflectiveSupervisionForProvider)(user.email, user.name);
-        (0, http_1.json)(context, 200, { source: 'sharepoint', document: mine });
+    if ((0, http_1.queryOf)(req, 'part')) {
+        await (0, reflectiveRequest_1.handleReflectiveRequest)(context, req);
         return;
     }
+    const admin = await (0, auth_1.requireAdmin)(context, req);
+    if (!admin)
+        return;
+    if ((0, http_1.methodOf)(req) !== 'GET') {
+        (0, http_1.json)(context, 405, { error: 'Method not allowed' });
+        return;
+    }
+    const raw = (0, http_1.queryOf)(req, 'path');
+    const relative = raw.split('/').filter(Boolean);
+    const folder = await (0, providerSetup_1.listObservationProcess)(relative);
+    (0, http_1.json)(context, 200, {
+        source: 'sharepoint',
+        path: folder.path,
+        webUrl: folder.webUrl,
+        items: folder.items,
+    });
+}
+async function setup(context, req) {
+    const admin = await (0, auth_1.requireAdmin)(context, req);
+    if (!admin)
+        return;
+    const verb = (0, http_1.methodOf)(req);
     if (verb === 'GET') {
-        const admin = await (0, auth_1.requireAdmin)(context, req);
-        if (!admin)
-            return;
-        const docs = await (0, providerSetup_1.listReflectiveSupervisionDocs)();
-        (0, http_1.json)(context, 200, {
-            source: 'sharepoint',
-            documents: docs.documents,
-            folderUrl: docs.folderUrl,
-            path: docs.path,
-        });
+        (0, http_1.json)(context, 200, await (0, siteSetup_1.checkSetup)());
         return;
     }
     if (verb === 'POST') {
-        const admin = await (0, auth_1.requireAdmin)(context, req);
-        if (!admin)
-            return;
-        const body = (0, http_1.readBody)(req);
-        const result = await (0, providerSetup_1.saveReflectiveSupervisionDate)((0, http_1.asText)(body.documentKey || body.name, 240), (0, http_1.asText)(body.nextDate, 40), (0, http_1.asText)(body.staffEmail, 200));
-        (0, http_1.json)(context, result.ok ? 200 : 400, result);
+        const created = await (0, siteSetup_1.createMissingLists)();
+        (0, http_1.json)(context, 200, { ok: true, created, status: await (0, siteSetup_1.checkSetup)() });
         return;
     }
     (0, http_1.json)(context, 405, { error: 'Method not allowed' });
@@ -682,6 +691,7 @@ const AREAS = {
     billing,
     scheduling,
     'reflective-supervision': reflectiveSupervision,
+    setup,
 };
 async function dispatch(context, req, area) {
     if ((0, http_1.methodOf)(req) === 'OPTIONS') {

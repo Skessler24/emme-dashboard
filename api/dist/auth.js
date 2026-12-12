@@ -1,5 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.NOT_EMME_MESSAGE = void 0;
+exports.emailAllowed = emailAllowed;
 exports.readPrincipal = readPrincipal;
 exports.automationAuthorized = automationAuthorized;
 exports.resolveIsAdmin = resolveIsAdmin;
@@ -7,13 +9,15 @@ exports.requireUser = requireUser;
 exports.requireAdmin = requireAdmin;
 const crypto_1 = require("crypto");
 const config_1 = require("./config");
+const graphClient_1 = require("./graphClient");
 const http_1 = require("./http");
-const ADMIN_EMAILS = [
-    'skessler@emmeco.org',
-    'jenriat@emmeco.org',
-    'jriat@emmeco.org',
-    'skeppler@emmeco.org',
-];
+const adminCache = new Map();
+/** Anyone with a Microsoft work or school account can sign in to the site, so the API only trusts Emme staff addresses. */
+function emailAllowed(email) {
+    const domain = String(email || '').trim().toLowerCase().split('@')[1] || '';
+    return !!domain && (0, config_1.getConfig)().allowedEmailDomains.indexOf(domain) !== -1;
+}
+exports.NOT_EMME_MESSAGE = 'This dashboard is only for Emme staff. Sign in with your @emmeco.org account.';
 function readPrincipal(req) {
     const directId = (0, http_1.header)(req, 'x-ms-client-principal-id');
     const directName = (0, http_1.header)(req, 'x-ms-client-principal-name');
@@ -80,15 +84,35 @@ function automationAuthorized(req) {
 async function resolveIsAdmin(email) {
     if (!email)
         return { isAdmin: false, check: 'signed-out' };
-    const key = email.trim().toLowerCase();
-    if (ADMIN_EMAILS.indexOf(key) !== -1)
+    // Temporary access until Entra admin consent lets the Emme Admin group check succeed.
+    // Remove EMME_ADMIN_EMAILS after that group lookup works.
+    if ((0, config_1.getConfig)().adminEmails.indexOf(email.trim().toLowerCase()) !== -1) {
         return { isAdmin: true, check: 'allowlist' };
-    return { isAdmin: false, check: 'not-admin' };
+    }
+    if (!(0, config_1.graphConfigured)())
+        return { isAdmin: false, check: 'not-configured' };
+    const cached = adminCache.get(email);
+    if (cached && cached.expires > Date.now()) {
+        return { isAdmin: cached.value, check: 'cache' };
+    }
+    try {
+        const isAdmin = await (0, graphClient_1.userIsAdmin)(email);
+        adminCache.set(email, { value: isAdmin, expires: Date.now() + 5 * 60 * 1000 });
+        return { isAdmin, check: 'graph' };
+    }
+    catch (err) {
+        const message = err instanceof graphClient_1.GraphError ? err.message : 'Admin group lookup failed';
+        return { isAdmin: false, check: message };
+    }
 }
 async function requireUser(context, req) {
     const principal = readPrincipal(req);
     if (!principal || !principal.email) {
         (0, http_1.json)(context, 401, { error: 'Sign in required' });
+        return null;
+    }
+    if (!emailAllowed(principal.email)) {
+        (0, http_1.json)(context, 403, { error: exports.NOT_EMME_MESSAGE });
         return null;
     }
     return principal;
