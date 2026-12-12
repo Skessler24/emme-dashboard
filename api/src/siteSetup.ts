@@ -27,7 +27,7 @@ export const LIST_SCHEMAS: Array<{ list: string; columns: ColumnSpec[] }> = [
 export const FOLDER_CHECKS: Array<{ label: string; path: string[]; usedFor: string }> = [
   { label: 'Provider Schedules', path: SCHEDULE_ROOT, usedFor: 'Schedule & Caseload sync' },
   { label: 'Mileage', path: MILEAGE_ROOT, usedFor: 'Mileage logs and the nightly sync' },
-  { label: 'RS_Observation Process', path: RS_OBSERVATION_ROOT, usedFor: 'Reflective Supervision tile' },
+  { label: 'RS_Observation Process / RS Providers', path: RS_OBSERVATION_ROOT.concat(['RS Providers']), usedFor: 'Reflective Supervision provider tiles' },
   { label: 'Employees', path: ['Employees'], usedFor: 'Onboarding documents' },
 ];
 
