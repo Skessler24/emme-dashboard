@@ -6,7 +6,8 @@ import { copyFileName, matchingFolder } from './reflectiveMap';
  * Calendar events and emails say that a meeting exists. They do not include what was said.
  */
 
-const SHARE_URL = 'https://emmeco031.sharepoint.com/:f:/s/Emmeteam/IgC76zwHwa13Rp6tgPf4ysldAf8v9GKA9LPp1ML4qvUVUl8?e=4J5wWy';
+/** Shared Emme team folder: LEADERSHIP TEAM / EMME Processes / RS_Observation Process / RS Providers */
+const SHARE_URL = 'https://emmeco031.sharepoint.com/:f:/s/Emmeteam/IgC76zwHwa13Rp6tgPf4ysldAf8v9GKA9LPp1ML4qvUVUl8?e=ZKEfn2';
 
 /** Kelly gives reflective supervision. Every other provider receives it. */
 export const SUPERVISOR_NAME = 'Kelly Fitzpatrick';
@@ -15,7 +16,7 @@ const SUPERVISOR_WAITING = 'Kelly Fitzpatrick’s mailbox could not be opened ye
 
 type ShareFolder = { driveId: string; folderId: string; name: string };
 
-let shareCache: { folder: ShareFolder; expires: number } | null = null;
+let shareCache: { folder: ShareFolder; webUrl: string; expires: number } | null = null;
 let supervisorCache: { email: string; error: string; expires: number } | null = null;
 
 export function resetReflectiveOfficeCache(): void {
@@ -32,15 +33,121 @@ function graphMessage(err: unknown): string {
   return 'Microsoft 365 did not accept that request.';
 }
 
-async function rsProvidersFolder(): Promise<ShareFolder> {
-  if (shareCache && shareCache.expires > Date.now()) return shareCache.folder;
-  const item = await graphGet('/shares/' + shareId(SHARE_URL) + '/driveItem?$select=id,name,parentReference');
+async function rsProvidersFolder(): Promise<ShareFolder & { webUrl: string }> {
+  if (shareCache && shareCache.expires > Date.now()) {
+    return Object.assign({}, shareCache.folder, { webUrl: shareCache.webUrl });
+  }
+  const item = await graphGet('/shares/' + shareId(SHARE_URL) + '/driveItem?$select=id,name,webUrl,parentReference');
   const driveId = String(item && item.parentReference && item.parentReference.driveId || '');
   const folderId = String(item && item.id || '');
   if (!driveId || !folderId) throw new GraphError(502, 'The RS Providers folder could not be opened.');
   const folder = { driveId, folderId, name: String(item.name || 'RS Providers') };
-  shareCache = { folder, expires: Date.now() + 5 * 60 * 1000 };
-  return folder;
+  const webUrl = String(item && item.webUrl || SHARE_URL);
+  shareCache = { folder, webUrl, expires: Date.now() + 5 * 60 * 1000 };
+  return Object.assign({}, folder, { webUrl });
+}
+
+export type RsProviderFolder = {
+  key: string;
+  name: string;
+  providerName: string;
+  webUrl: string;
+  lastModified: string;
+  documentName: string;
+};
+
+function providerNameFromFolder(folderName: string): string {
+  return String(folderName || '')
+    .replace(/\s+RS\s*$/i, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || folderName;
+}
+
+/**
+ * One tile per provider folder under RS Providers.
+ * Prefers a Word document inside the folder when one exists; otherwise opens the folder.
+ */
+export async function listRsProviderFolders(): Promise<{ folderUrl: string; path: string; documents: RsProviderFolder[] }> {
+  const root = await rsProvidersFolder();
+  let next: string | null = '/drives/' + root.driveId + '/items/' + root.folderId
+    + '/children?$select=id,name,webUrl,lastModifiedDateTime,folder,file&$top=200';
+  const folders: Array<{ id: string; name: string; webUrl: string; lastModified: string }> = [];
+  for (let page = 0; page < 10 && next; page++) {
+    const data = await graphGet(next);
+    ((data && data.value) || []).forEach(function (item: {
+      id?: string;
+      name?: string;
+      webUrl?: string;
+      lastModifiedDateTime?: string;
+      folder?: unknown;
+    }) {
+      const name = String(item.name || '');
+      if (!name || !item.folder || name.indexOf('~$') === 0) return;
+      folders.push({
+        id: String(item.id || ''),
+        name,
+        webUrl: String(item.webUrl || ''),
+        lastModified: String(item.lastModifiedDateTime || ''),
+      });
+    });
+    next = data && data['@odata.nextLink'] ? String(data['@odata.nextLink']) : null;
+  }
+
+  const documents: RsProviderFolder[] = [];
+  for (let i = 0; i < folders.length; i++) {
+    const folder = folders[i];
+    let webUrl = folder.webUrl;
+    let documentName = folder.name;
+    let lastModified = folder.lastModified;
+    try {
+      const children = await graphGet(
+        '/drives/' + root.driveId + '/items/' + folder.id
+        + '/children?$select=name,webUrl,lastModifiedDateTime,file&$top=50',
+      );
+      const files = ((children && children.value) || [])
+        .filter(function (item: { name?: string; file?: unknown; webUrl?: string }) {
+          const name = String(item.name || '');
+          return item.file && /\.(docx?|pdf)$/i.test(name) && name.indexOf('~$') !== 0;
+        })
+        .map(function (item: { name?: string; webUrl?: string; lastModifiedDateTime?: string }) {
+          return {
+            name: String(item.name || ''),
+            webUrl: String(item.webUrl || ''),
+            lastModified: String(item.lastModifiedDateTime || ''),
+          };
+        });
+      const preferred = files.find(function (file: { name: string }) {
+        return /reflective|supervision|\.docx?$/i.test(file.name) && /\.docx?$/i.test(file.name);
+      }) || files.find(function (file: { name: string }) {
+        return /\.docx?$/i.test(file.name);
+      }) || files[0];
+      if (preferred && preferred.webUrl) {
+        webUrl = preferred.webUrl;
+        documentName = preferred.name;
+        if (preferred.lastModified) lastModified = preferred.lastModified;
+      }
+    } catch (_) { /* the folder link is enough when children cannot be read */ }
+
+    documents.push({
+      key: folder.id || folder.name,
+      name: documentName,
+      providerName: providerNameFromFolder(folder.name),
+      webUrl: webUrl || folder.webUrl,
+      lastModified,
+      documentName,
+    });
+  }
+
+  documents.sort(function (a, b) {
+    return a.providerName.localeCompare(b.providerName, undefined, { sensitivity: 'base' });
+  });
+
+  return {
+    folderUrl: root.webUrl || SHARE_URL,
+    path: '/RS Providers',
+    documents,
+  };
 }
 
 export type CopyResult = { ok: boolean; path: string; webUrl: string; error: string };

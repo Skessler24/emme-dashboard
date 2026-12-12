@@ -61,19 +61,19 @@ function ReflectiveSupervisionDocs() {
     <section>
       <h1>Reflective Supervision</h1>
       <p className="lede">
-        Open a provider’s document in SharePoint to review or edit it.
+        One tile per provider folder in SharePoint RS Providers. Open a tile to edit that provider’s document there.
       </p>
       {folderUrl ? (
         <p>
           <a className="btn btn--ghost" href={folderUrl} target="_blank" rel="noopener noreferrer">
-            Open SharePoint folder
+            Open RS Providers folder
           </a>
         </p>
       ) : null}
       {error ? <p className="error">{error}</p> : null}
-      {loading ? <p className="muted">Loading Reflective Supervision documents…</p> : null}
+      {loading ? <p className="muted">Loading provider folders…</p> : null}
       {!loading && !error && docs.length === 0 ? (
-        <p className="empty">No Word documents were found in the Reflective Supervision SharePoint folder.</p>
+        <p className="empty">No provider folders were found in RS Providers.</p>
       ) : null}
       {docs.length > 0 ? (
         <ul className="hub-tiles" role="list">

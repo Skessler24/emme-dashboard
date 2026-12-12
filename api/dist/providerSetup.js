@@ -344,6 +344,7 @@ function docKey(name, webUrl) {
 function providerLabel(fileName) {
     return String(fileName || '')
         .replace(/\.(docx?|pdf)$/i, '')
+        .replace(/\s+RS\s*$/i, '')
         .replace(/[_-]+/g, ' ')
         .replace(/\b(rs|reflective|supervision|observation|process|form|20\d{2})\b/gi, ' ')
         .replace(/\s+/g, ' ')
@@ -410,32 +411,31 @@ async function collectWordDocs(siteId, segments, depth) {
     return files;
 }
 async function listReflectiveSupervisionDocs() {
-    const siteId = await observationSiteId();
-    const folder = await folderOnSite(siteId, exports.RS_OBSERVATION_ROOT);
-    if (!folder)
-        throw new graphClient_1.GraphError(404, 'The Reflective Supervision folder was not found.');
-    const files = await collectWordDocs(siteId, exports.RS_OBSERVATION_ROOT, 0);
+    // One tile per provider folder in the shared RS Providers directory on Emme team.
+    const { listRsProviderFolders } = await Promise.resolve().then(() => __importStar(require('./reflectiveOffice')));
+    const listed = await listRsProviderFolders();
     const meta = await readReflectiveMeta();
     const byKey = new Map(meta.map(function (row) { return [row.key, row]; }));
-    const documents = files.map(function (file) {
-        const key = docKey(file.name, file.webUrl);
-        const saved = byKey.get(key);
+    const byName = new Map(meta.map(function (row) {
+        return [String(row.key || '').toLowerCase(), row];
+    }));
+    const documents = listed.documents.map(function (folder) {
+        const saved = byKey.get(folder.key)
+            || byName.get(folder.providerName.toLowerCase())
+            || byName.get(folder.name.toLowerCase());
         return {
-            key,
-            name: file.name,
-            providerName: providerLabel(file.name) || file.name,
+            key: folder.key,
+            name: folder.documentName || folder.name,
+            providerName: folder.providerName,
             staffEmail: String((saved && saved.staffEmail) || ''),
-            webUrl: file.webUrl,
-            lastModified: file.lastModified,
-            nextDate: String((saved && saved.nextDate) || parseDateFromName(file.name) || ''),
+            webUrl: folder.webUrl,
+            lastModified: folder.lastModified,
+            nextDate: String((saved && saved.nextDate) || parseDateFromName(folder.documentName || folder.name) || ''),
         };
     });
-    documents.sort(function (a, b) {
-        return a.providerName.localeCompare(b.providerName, undefined, { sensitivity: 'base' });
-    });
     return {
-        path: '/' + exports.RS_OBSERVATION_ROOT.join('/'),
-        folderUrl: folder.webUrl,
+        path: listed.path,
+        folderUrl: listed.folderUrl,
         documents,
     };
 }
