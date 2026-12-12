@@ -1,22 +1,18 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import { TileWithSetup } from '../setup/TileSetup';
-import { ReflectiveMapPanel } from './ReflectiveMapPanel';
 
 type Document = {
   key: string;
   name: string;
   providerName: string;
-  staffEmail: string;
   webUrl: string;
   lastModified: string;
-  nextDate: string;
 };
 
 type ListResponse = {
   documents: Document[];
   folderUrl?: string;
-  path?: string;
 };
 
 function when(value: string): string {
@@ -29,10 +25,7 @@ function when(value: string): string {
 export function ReflectiveSupervisionTile() {
   return (
     <TileWithSetup hashId="reflective-supervision" tileId="reflective-supervision" label="Reflective Supervision" mark="~setup">
-      <>
-        <ReflectiveMapPanel />
-        <ReflectiveSupervisionDocs />
-      </>
+      <ReflectiveSupervisionDocs />
     </TileWithSetup>
   );
 }
@@ -42,66 +35,33 @@ function ReflectiveSupervisionDocs() {
   const [folderUrl, setFolderUrl] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [savingKey, setSavingKey] = useState('');
-  const [draftDates, setDraftDates] = useState<Record<string, string>>({});
-  const [draftEmails, setDraftEmails] = useState<Record<string, string>>({});
 
-  function load() {
+  useEffect(function () {
+    let cancelled = false;
     setLoading(true);
     api<ListResponse>('/api/reflective-supervision/documents')
       .then(function (data) {
-        const list = data.documents || [];
-        setDocs(list);
+        if (cancelled) return;
+        setDocs(data.documents || []);
         setFolderUrl(data.folderUrl || '');
-        const dates: Record<string, string> = {};
-        const emails: Record<string, string> = {};
-        list.forEach(function (doc) {
-          dates[doc.key] = doc.nextDate || '';
-          emails[doc.key] = doc.staffEmail || '';
-        });
-        setDraftDates(dates);
-        setDraftEmails(emails);
         setError('');
       })
       .catch(function (err: Error) {
+        if (cancelled) return;
         setDocs([]);
         setError(err.message);
       })
       .finally(function () {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       });
-  }
-
-  useEffect(function () { load(); }, []);
-
-  async function saveDoc(event: FormEvent, doc: Document) {
-    event.preventDefault();
-    setSavingKey(doc.key);
-    setError('');
-    try {
-      await api('/api/reflective-supervision/documents', {
-        method: 'POST',
-        body: {
-          action: 'save-date',
-          documentKey: doc.key,
-          nextDate: draftDates[doc.key] || '',
-          staffEmail: draftEmails[doc.key] || '',
-        },
-      });
-      load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save the next date');
-    } finally {
-      setSavingKey('');
-    }
-  }
+    return function () { cancelled = true; };
+  }, []);
 
   return (
     <section>
-      <h2 className="section-heading">Provider documents</h2>
+      <h1>Reflective Supervision</h1>
       <p className="lede">
-        Each tile opens that provider’s Reflective Supervision Word document in SharePoint.
-        Set the next proposed date here so the provider sees it on their dashboard.
+        Open a provider’s document in SharePoint to review or edit it.
       </p>
       {folderUrl ? (
         <p>
@@ -124,35 +84,8 @@ function ReflectiveSupervisionDocs() {
                   <strong>{doc.providerName || doc.name}</strong>
                   <span>{doc.name}</span>
                   <span className="hub-tile__meta">Updated {when(doc.lastModified) || '—'}</span>
-                  <span className="hub-tile__action">Open document →</span>
+                  <span className="hub-tile__action">Open in SharePoint →</span>
                 </a>
-                <form className="hub-tile__form" onSubmit={function (event) { return saveDoc(event, doc); }}>
-                  <label>
-                    Next proposed date
-                    <input
-                      value={draftDates[doc.key] || ''}
-                      onChange={function (event) {
-                        const value = event.target.value;
-                        setDraftDates(function (prev) { return { ...prev, [doc.key]: value }; });
-                      }}
-                      placeholder="MM/DD/YYYY"
-                    />
-                  </label>
-                  <label>
-                    Provider email
-                    <input
-                      value={draftEmails[doc.key] || ''}
-                      onChange={function (event) {
-                        const value = event.target.value;
-                        setDraftEmails(function (prev) { return { ...prev, [doc.key]: value }; });
-                      }}
-                      placeholder="name@emmeco.org"
-                    />
-                  </label>
-                  <button className="btn btn--ghost" type="submit" disabled={savingKey === doc.key}>
-                    {savingKey === doc.key ? 'Saving…' : 'Save'}
-                  </button>
-                </form>
               </li>
             );
           })}
