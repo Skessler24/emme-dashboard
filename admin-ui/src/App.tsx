@@ -20,7 +20,7 @@ const TILES: Array<{ id: string; href: string; title: string; text: string; icon
   { id: 'referrals', href: '#/referrals', title: 'Referrals', text: 'Incoming referrals', icon: 'share', color: 'blue' },
   { id: 'staff', href: '#/staff', title: 'Staff Information', text: 'Trainings and open notes', icon: 'users', color: 'yellow' },
   { id: 'expectations', href: '#/expectations', title: 'Staff Expectations', text: 'Openings, mileage, and compliance', icon: 'calendar-check', color: 'green' },
-  { id: 'reflective-supervision', href: '#/reflective-supervision', title: 'Reflective Supervision', text: 'Observation process files', icon: 'messages', color: 'pink' },
+  { id: 'reflective-supervision', href: '#/reflective-supervision', title: 'Reflective Supervision', text: 'Provider Word docs from SharePoint', icon: 'messages', color: 'pink' },
   { id: 'setup', href: '#/setup', title: 'Setup', text: 'SharePoint site, lists, and folders', icon: 'settings', color: 'blue' },
 ];
 

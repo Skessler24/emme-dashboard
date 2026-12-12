@@ -6,7 +6,7 @@
       "direction": "in",
       "name": "req",
       "methods": ["get", "put", "post", "options"],
-      "route": "reflective-supervision"
+      "route": "reflective-supervision/{*rest}"
     },
     {
       "type": "http",

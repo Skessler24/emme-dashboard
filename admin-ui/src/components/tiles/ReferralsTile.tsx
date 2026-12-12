@@ -285,6 +285,24 @@ function ReferralsOverview() {
   const [frequency, setFrequency] = useState('');
   const [openings, setOpenings] = useState<Openings | null>(null);
   const [openingsError, setOpeningsError] = useState('');
+  const [openingSoon, setOpeningSoon] = useState<Array<{
+    staffName?: string;
+    client?: string;
+    day?: string;
+    time?: string;
+    reason?: string;
+    opensOn?: string;
+    thirdBirthday?: string;
+    parExpires?: string;
+  }>>([]);
+  const [parExpiring, setParExpiring] = useState<Array<{
+    staffName?: string;
+    client?: string;
+    day?: string;
+    time?: string;
+    opensOn?: string;
+    parExpires?: string;
+  }>>([]);
   const [kindEdits, setKindEdits] = useState<Record<string, string[]>>({});
   const [statusFilter, setStatusFilter] = useState('');
   const [therapyFilter, setTherapyFilter] = useState('');
@@ -309,9 +327,15 @@ function ReferralsOverview() {
   }
 
   function loadOpenings() {
-    api<Openings>('/api/referrals?view=openings')
-      .then((data) => { setOpenings(data); setOpeningsError(''); })
-      .catch((err: Error) => setOpeningsError(err.message));
+    Promise.all([
+      api<Openings>('/api/referrals?view=openings'),
+      api<{ openingSoon?: { spots?: Array<Record<string, string>>; parExpiring?: Array<Record<string, string>> } }>('/api/scheduling/openings'),
+    ]).then(([data, soon]) => {
+      setOpenings(data);
+      setOpeningSoon((soon.openingSoon && soon.openingSoon.spots) || []);
+      setParExpiring((soon.openingSoon && soon.openingSoon.parExpiring) || []);
+      setOpeningsError('');
+    }).catch((err: Error) => setOpeningsError(err.message));
   }
 
   function loadList() {
@@ -808,40 +832,85 @@ function ReferralsOverview() {
             </>
           )}
           </ListBand>
-          <ListBand tone="blue" title="Open times">
-          <div className="row">
-            <label>Status
-              <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
-                <option value="">All</option>
-                {statusChoices.map((status) => <option key={status} value={status}>{status}</option>)}
-              </select>
-            </label>
-            <label>Kind of therapy
-              <select value={therapyFilter} onChange={(event) => setTherapyFilter(event.target.value)}>
-                <option value="">All</option>
-                {THERAPIES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-                <option value="unset">Not set</option>
-              </select>
-            </label>
-          </div>
-          {slots.length === 0 ? <p className="empty">No open spots in this view.</p> : (
-            <div className="table-wrap">
-              <table>
-                <thead><tr><th>Provider</th><th>Kind of therapy</th><th>Spot</th><th>Status</th></tr></thead>
-                <tbody>
-                  {slots.map((slot, index) => (
-                    <tr key={slot.staffEmail + slot.day + slot.time + slot.status + index}>
-                      <td>{slot.staffName}</td>
-                      <td>{slot.therapies.join(', ')}</td>
-                      <td>{slot.spot}</td>
-                      <td>{slot.status}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <div className="chart-pair">
+            <ListBand tone="blue" title="Open times">
+            <div className="row">
+              <label>Status
+                <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+                  <option value="">All</option>
+                  {statusChoices.map((status) => <option key={status} value={status}>{status}</option>)}
+                </select>
+              </label>
+              <label>Kind of therapy
+                <select value={therapyFilter} onChange={(event) => setTherapyFilter(event.target.value)}>
+                  <option value="">All</option>
+                  {THERAPIES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                  <option value="unset">Not set</option>
+                </select>
+              </label>
             </div>
-          )}
-          </ListBand>
+            {slots.length === 0 ? <p className="empty">No open spots in this view.</p> : (
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>Provider</th><th>Kind of therapy</th><th>Spot</th><th>Status</th></tr></thead>
+                  <tbody>
+                    {slots.map((slot, index) => (
+                      <tr key={slot.staffEmail + slot.day + slot.time + slot.status + index}>
+                        <td>{slot.staffName}</td>
+                        <td>{slot.therapies.join(', ')}</td>
+                        <td>{slot.spot}</td>
+                        <td>{slot.status}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            </ListBand>
+            <div>
+              <ListBand tone="pink" title="Spots opening in next 30 days">
+                <p className="muted">Based on the child’s 3rd birthday or PAR end date, whichever comes first.</p>
+                {openingSoon.length === 0 ? <p className="empty">No spots open from a 3rd birthday or PAR end in the next 30 days.</p> : (
+                  <div className="table-wrap">
+                    <table>
+                      <thead><tr><th>Staff</th><th>Client</th><th>Opens on</th><th>Reason</th><th>Day</th><th>Time</th></tr></thead>
+                      <tbody>
+                        {openingSoon.map((row, index) => (
+                          <tr key={'soon:' + index}>
+                            <td>{row.staffName || ''}</td>
+                            <td>{row.client || ''}</td>
+                            <td>{row.opensOn || ''}</td>
+                            <td>{row.reason || ''}</td>
+                            <td>{row.day || ''}</td>
+                            <td>{row.time || ''}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </ListBand>
+              <ListBand tone="yellow" title="PARs expiring in next 30 days">
+                {parExpiring.length === 0 ? <p className="empty">No PARs expire in the next 30 days.</p> : (
+                  <div className="table-wrap">
+                    <table>
+                      <thead><tr><th>Staff</th><th>Client</th><th>PAR ends</th><th>Opens on</th></tr></thead>
+                      <tbody>
+                        {parExpiring.map((row, index) => (
+                          <tr key={'par:' + index}>
+                            <td>{row.staffName || ''}</td>
+                            <td>{row.client || ''}</td>
+                            <td>{row.parExpires || ''}</td>
+                            <td>{row.opensOn || ''}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </ListBand>
+            </div>
+          </div>
         </>
       ) : null}
       </>
