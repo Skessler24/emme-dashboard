@@ -65,6 +65,7 @@ async function me(context, req) {
         email: principal.email,
         name: principal.name,
         adminCheck: admin.check,
+        canApproveMileageZone: (0, mileageWorkbook_1.canApproveMileageZone)(principal.email),
     });
 }
 async function onboarding(context, req) {
@@ -389,6 +390,27 @@ async function mileage(context, req) {
             (0, http_1.json)(context, result.ok ? 200 : 400, result);
             return;
         }
+        if (body.action === 'approve-zone') {
+            const admin = await (0, auth_1.requireAdmin)(context, req);
+            if (!admin)
+                return;
+            if (!(0, mileageWorkbook_1.canApproveMileageZone)(admin.email)) {
+                (0, http_1.json)(context, 403, { error: 'Only Jenny or SB can approve travel outside the 5-mile zone.' });
+                return;
+            }
+            const staffEmail = (0, http_1.asText)(body.staffEmail, 200);
+            const appointmentId = (0, http_1.asText)(body.appointmentId, 80);
+            const clientName = (0, http_1.asText)(body.clientName, 200);
+            const rowResult = await (0, mileageWorkbook_1.approveMileageZone)(staffEmail, appointmentId);
+            if (!rowResult.ok) {
+                (0, http_1.json)(context, 400, rowResult);
+                return;
+            }
+            if (clientName)
+                await (0, mileageWorkbook_1.approveClientMileageZone)(staffEmail, clientName);
+            (0, http_1.json)(context, 200, { ok: true });
+            return;
+        }
         const automated = (0, auth_1.automationAuthorized)(req);
         const user = automated ? null : await (0, auth_1.requireUser)(context, req);
         if (!automated && !user)
@@ -601,28 +623,50 @@ async function scheduling(context, req) {
         if (!admin)
             return;
         const files = await (0, sharepointService_1.readLatestScheduleSummaries)();
-        (0, http_1.json)(context, 200, { source: 'sharepoint-schedule-summaries', staff: files });
+        const spots = await (0, schedulingService_1.upcomingSpotsFromWorkspaces)(30);
+        (0, http_1.json)(context, 200, {
+            source: 'sharepoint-schedule-summaries',
+            staff: files,
+            openingSoon: spots,
+        });
         return;
     }
     (0, http_1.json)(context, 404, { error: 'Not found' });
 }
 async function reflectiveSupervision(context, req) {
-    const admin = await (0, auth_1.requireAdmin)(context, req);
-    if (!admin)
-        return;
-    if ((0, http_1.methodOf)(req) !== 'GET') {
-        (0, http_1.json)(context, 405, { error: 'Method not allowed' });
+    const verb = (0, http_1.methodOf)(req);
+    const parts = (0, http_1.restParts)(req);
+    if (verb === 'GET' && parts[0] === 'me') {
+        const user = await (0, auth_1.requireUser)(context, req);
+        if (!user)
+            return;
+        const mine = await (0, providerSetup_1.reflectiveSupervisionForProvider)(user.email, user.name);
+        (0, http_1.json)(context, 200, { source: 'sharepoint', document: mine });
         return;
     }
-    const raw = (0, http_1.queryOf)(req, 'path');
-    const relative = raw.split('/').filter(Boolean);
-    const folder = await (0, providerSetup_1.listObservationProcess)(relative);
-    (0, http_1.json)(context, 200, {
-        source: 'sharepoint',
-        path: folder.path,
-        webUrl: folder.webUrl,
-        items: folder.items,
-    });
+    if (verb === 'GET') {
+        const admin = await (0, auth_1.requireAdmin)(context, req);
+        if (!admin)
+            return;
+        const docs = await (0, providerSetup_1.listReflectiveSupervisionDocs)();
+        (0, http_1.json)(context, 200, {
+            source: 'sharepoint',
+            documents: docs.documents,
+            folderUrl: docs.folderUrl,
+            path: docs.path,
+        });
+        return;
+    }
+    if (verb === 'POST') {
+        const admin = await (0, auth_1.requireAdmin)(context, req);
+        if (!admin)
+            return;
+        const body = (0, http_1.readBody)(req);
+        const result = await (0, providerSetup_1.saveReflectiveSupervisionDate)((0, http_1.asText)(body.documentKey || body.name, 240), (0, http_1.asText)(body.nextDate, 40), (0, http_1.asText)(body.staffEmail, 200));
+        (0, http_1.json)(context, result.ok ? 200 : 400, result);
+        return;
+    }
+    (0, http_1.json)(context, 405, { error: 'Method not allowed' });
 }
 const AREAS = {
     me,

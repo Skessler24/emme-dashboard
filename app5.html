@@ -210,6 +210,8 @@
     .slot-actions { display: flex; gap: 0.2rem; opacity: 0.35; }
     tr:hover .slot-actions { opacity: 1; }
     .col-drag { width: 2rem; text-align: center; }
+    .col-date { width: 11rem; min-width: 10.5rem; }
+    .cell-input--date { font-size: 0.95rem; font-weight: 600; letter-spacing: 0.01em; }
     .drag-handle {
       display: inline-flex; align-items: center; justify-content: center;
       width: 1.55rem; height: 1.55rem; border-radius: 0.35rem;
@@ -292,6 +294,16 @@
     .client-miles input[data-client-note] { width: auto; flex: 1; min-width: 8rem; }
     .client-miles__hint { margin: 0; font-size: 0.75rem; color: var(--muted); }
     .client-card__travel h4 { margin: 0; font-size: 0.78rem; color: var(--green); }
+    .zone-pill {
+      display: inline-flex; align-items: center; gap: 0.35rem;
+      border-radius: 999px; padding: 0.28rem 0.7rem;
+      font-size: 0.75rem; font-weight: 700; line-height: 1.3;
+    }
+    .zone-pill--ok { background: #d4edda; color: #1e5c33; }
+    .zone-pill--warn { background: #ffe8a3; color: #6b4e00; }
+    .zone-pill--danger { background: #f8cacb; color: #7a2f38; }
+    .zone-pill--muted { background: #f0e8ef; color: var(--muted); }
+    .client-miles input[data-client-address] { width: auto; flex: 1; min-width: 12rem; }
     .info-row {
       display: grid; grid-template-columns: 7.5rem 1fr auto; gap: 0.4rem;
       align-items: start; font-size: 0.84rem;
@@ -597,7 +609,7 @@
     };
     days.forEach(function (day) {
       (starterTimes[day.name] || []).forEach(function (time) {
-        day.slots.push({ id: uid('slot'), time: time, status: '', notes: '', lastDay: '' });
+        day.slots.push({ id: uid('slot'), time: time, status: '', notes: '', dob: '', parExpires: '', lastDay: '' });
       });
     });
     return { id: uid('board'), name: name || 'Current Schedule', days: days };
@@ -882,6 +894,45 @@
     return formatLooseDate(date);
   }
 
+  var IN_PERSON_ZONE_MILES = 5;
+
+  function milesNumber(value) {
+    var raw = Number(String(value == null ? '' : value).replace(/[^0-9.]/g, ''));
+    if (!Number.isFinite(raw) || raw < 0) return NaN;
+    return Math.round(raw * 10) / 10;
+  }
+
+  function zoneStatus(client) {
+    if (!client || !(client.inPerson === true || client.inPerson === 'true')) {
+      return { key: 'virtual', label: 'Virtual / not in person', tone: 'muted' };
+    }
+    var miles = milesNumber(client.milesPerTrip);
+    if (!Number.isFinite(miles) || miles <= 0) {
+      return { key: 'need-miles', label: 'Enter average miles to check the 5-mile in-person zone', tone: 'warn' };
+    }
+    if (miles <= IN_PERSON_ZONE_MILES) {
+      return { key: 'in-zone', label: 'Within the 5-mile in-person zone — eligible for mileage', tone: 'ok' };
+    }
+    if (client.mileageZoneApproved === true || client.mileageZoneApproved === 'true') {
+      return { key: 'approved', label: 'Outside the 5-mile zone — Jenny or SB approved this address', tone: 'ok' };
+    }
+    return {
+      key: 'outside',
+      label: 'Outside the 5-mile zone — cannot bill or approve unless Jenny or SB approves',
+      tone: 'danger'
+    };
+  }
+
+
+  function refreshZonePill(client) {
+    if (!client) return;
+    var pill = document.querySelector('[data-zone-pill="' + client.id + '"]');
+    if (!pill) return;
+    var zone = zoneStatus(client);
+    pill.className = 'zone-pill zone-pill--' + zone.tone + (client.inPerson ? '' : ' is-hidden');
+    pill.textContent = zone.label;
+  }
+
   function clientLastVisit(client) {
     if (!client) return '';
     var third = parseLooseDate(client.dob);
@@ -959,18 +1010,22 @@
     var daysHtml = board.days.map(function (day) {
       var color = day.color === 'maroon' ? 'maroon' : 'blue';
       var rows = (day.slots || []).map(function (slot) {
+        var linked = findClientByName(slot.notes);
+        var dobText = (linked && linked.dob) || slot.dob || '';
+        var parText = (linked && linked.parExpires) || slot.parExpires || '';
         return '<tr data-day="' + day.id + '" data-slot="' + slot.id + '">' +
           dragHandleHtml() +
           '<td style="width:7.5rem"><input class="cell-input" data-field="time" value="' + escapeAttr(slot.time) + '" /></td>' +
           '<td style="width:11rem">' + renderStatusSelect(slot.status, 'data-field="status"') + '</td>' +
           '<td><input class="cell-input" data-field="notes" value="' + escapeAttr(slot.notes) + '" placeholder="Client / notes" />' +
             slotLinkedClientHtml(slot) + '</td>' +
-          '<td style="width:8rem"><input class="cell-input" data-field="lastDay" value="' + escapeAttr(clientLastVisit(findClientByName(slot.notes)) || slot.lastDay) + '" placeholder="Turns 3 or PAR end" title="Date of last visit: the day this client turns 3, or the PAR or Medicaid end date, whichever comes first" /></td>' +
+          '<td class="col-date"><input class="cell-input cell-input--date" data-field="dob" value="' + escapeAttr(dobText) + '" placeholder="MM/DD/YYYY" title="Date of birth from the linked client card" /></td>' +
+          '<td class="col-date"><input class="cell-input cell-input--date" data-field="parExpires" value="' + escapeAttr(parText) + '" placeholder="MM/DD/YYYY" title="PAR or Medicaid end date from the linked client card" /></td>' +
           '<td style="width:4.5rem"><div class="slot-actions">' +
             '<button type="button" class="btn btn--icon btn--soft" data-action="dup-slot" title="Duplicate"><i data-lucide="copy"></i></button>' +
             '<button type="button" class="btn btn--icon btn--danger" data-action="del-slot" title="Delete"><i data-lucide="trash-2"></i></button>' +
           '</div></td></tr>';
-      }).join('') || '<tr><td colspan="6" style="padding:0.85rem;color:var(--muted)">No slots — use + Slot</td></tr>';
+      }).join('') || '<tr><td colspan="7" style="padding:0.85rem;color:var(--muted)">No slots — use + Slot</td></tr>';
 
       return '<article class="day-block" data-day-block="' + day.id + '">' +
         '<header class="day-block__header day-block__header--' + color + '">' +
@@ -983,7 +1038,7 @@
           '</div>' +
         '</header>' +
         '<table class="slot-table"><thead><tr>' +
-          '<th class="col-drag"></th><th>Time</th><th>Status</th><th>Notes</th><th>Last visit</th><th></th>' +
+          '<th class="col-drag"></th><th>Time</th><th>Status</th><th>Notes</th><th>Date of birth</th><th>PAR expiration</th><th></th>' +
         '</tr></thead><tbody data-drop-day="' + day.id + '">' + rows + '</tbody></table></article>';
     }).join('');
 
@@ -1067,13 +1122,20 @@
             '<label><input type="checkbox" data-client-flag="virtualService" data-client="' + c.id + '"' + (c.virtualService ? ' checked' : '') + ' /> Virtual</label>' +
             '<label><input type="checkbox" data-client-flag="inPerson" data-client="' + c.id + '"' + (c.inPerson ? ' checked' : '') + ' /> In person</label>' +
           '</div>' +
+          '<label class="client-miles' + (c.inPerson ? '' : ' is-hidden') + '">Client address' +
+            '<input type="text" data-client-address="' + c.id + '" value="' + escapeAttr(c.address || '') + '" placeholder="Street, city, ZIP" />' +
+          '</label>' +
           '<label class="client-miles' + (c.inPerson ? '' : ' is-hidden') + '">Average miles per trip' +
             '<input type="number" min="0" max="400" step="0.1" inputmode="decimal" data-client-miles="' + c.id + '" value="' + escapeAttr(c.milesPerTrip || '') + '" />' +
           '</label>' +
           '<label class="client-miles' + (c.inPerson ? '' : ' is-hidden') + '">Form note' +
             '<input type="text" data-client-note="' + c.id + '" value="' + escapeAttr(c.mileagePurpose || '') + '" placeholder="Therapy session" />' +
           '</label>' +
-          '<p class="client-miles__hint' + (c.inPerson ? '' : ' is-hidden') + '">Checked nightly. A row is added to your SharePoint mileage form when this visit is on your Outlook calendar and IntakeQ shows it happened.</p>' +
+          (function () {
+            var zone = zoneStatus(c);
+            return '<p class="zone-pill zone-pill--' + zone.tone + (c.inPerson ? '' : ' is-hidden') + '" data-zone-pill="' + c.id + '">' + escapeHtml(zone.label) + '</p>';
+          })() +
+          '<p class="client-miles__hint' + (c.inPerson ? '' : ' is-hidden') + '">Use your SharePoint travel map. In-person visits stay within 5 miles of home unless Jenny or SB approves. A mileage row is added when Outlook and IntakeQ both show the visit.</p>' +
         '</div>' +
         '<div class="client-card__tasks">' +
           '<h4>Tasks to be completed</h4>' +
@@ -1172,7 +1234,7 @@
       '<div class="field"><label>Parents</label><input id="m-parents" value="' + escapeAttr(c.parents || '') + '" /></div>' +
       '<div class="field"><label>Medicaid #</label><input id="m-medicaid" value="' + escapeAttr(c.medicaid || '') + '" /></div>' +
       '<div class="field"><label>PAR or Medicaid end date</label><input id="m-par" value="' + escapeAttr(c.parExpires || '') + '" placeholder="MM/DD/YYYY" /></div>' +
-      '<p class="client-miles__hint">The schedule’s Date of Last Visit uses the day this client turns 3, or this end date, whichever comes first.</p>' +
+      '<p class="client-miles__hint">Date of birth and PAR expiration show as separate columns on the schedule. Spots open when the child turns 3 or the PAR ends, whichever comes first.</p>' +
       '<div class="field-grid">' +
         '<div class="field"><label>Email</label><input id="m-email" type="email" value="' + escapeAttr(c.email || '') + '" /></div>' +
         '<div class="field"><label>Phone</label><input id="m-phone" value="' + escapeAttr(c.phone || '') + '" /></div>' +
@@ -1189,9 +1251,10 @@
         '<label class="check-line"><input type="checkbox" id="m-virtual"' + (c.virtualService ? ' checked' : '') + ' /> Virtual</label>' +
         '<label class="check-line"><input type="checkbox" id="m-inperson"' + (c.inPerson ? ' checked' : '') + ' /> In person</label>' +
       '</div></div>' +
+      '<div class="field"><label>Client address</label><input id="m-address" value="' + escapeAttr(c.address || '') + '" placeholder="Street, city, ZIP — check against your SharePoint map" /></div>' +
       '<div class="field"><label>Average miles per trip</label><input id="m-miles" inputmode="decimal" value="' + escapeAttr(c.milesPerTrip || '') + '" placeholder="12.5" /></div>' +
       '<div class="field"><label>Mileage form note</label><input id="m-note" value="' + escapeAttr(c.mileagePurpose || '') + '" placeholder="Therapy session" /></div>' +
-      '<p class="client-miles__hint">For In person clients. The nightly check writes the average miles on your SharePoint form after Outlook and IntakeQ both show the visit.</p>';
+      '<p class="client-miles__hint">In-person visits stay within 5 miles of the provider’s home (see your SharePoint map). Trips beyond 5 miles need Jenny or SB approval before billing.</p>';
   }
 
   function readClientForm() {
@@ -1212,6 +1275,7 @@
       noteFundingSource: val('m-funding'),
       virtualService: !!(document.getElementById('m-virtual') && document.getElementById('m-virtual').checked),
       inPerson: !!(document.getElementById('m-inperson') && document.getElementById('m-inperson').checked),
+      address: val('m-address'),
       milesPerTrip: val('m-miles'),
       mileagePurpose: val('m-note')
     };
@@ -1256,6 +1320,23 @@
         if (old) old.remove();
         var html = slotLinkedClientHtml(found.slot);
         if (html) cell.insertAdjacentHTML('beforeend', html);
+      }
+      var linked = findClientByName(found.slot.notes);
+      var dobInput = tr.querySelector('input[data-field="dob"]');
+      var parInput = tr.querySelector('input[data-field="parExpires"]');
+      if (linked && dobInput && !String(found.slot.dob || '').trim()) {
+        dobInput.value = linked.dob || '';
+        found.slot.dob = linked.dob || '';
+      }
+      if (linked && parInput && !String(found.slot.parExpires || '').trim()) {
+        parInput.value = linked.parExpires || '';
+        found.slot.parExpires = linked.parExpires || '';
+      }
+    }
+    if (field === 'dob' || field === 'parExpires') {
+      var linkedClient = findClientByName(found.slot.notes);
+      if (linkedClient) {
+        linkedClient[field] = target.value.trim();
       }
     }
     scheduleSave();
@@ -1351,6 +1432,15 @@
       var milesClient = state.workspace.clients.find(function (c) { return c.id === milesId; });
       if (milesClient) {
         milesClient.milesPerTrip = t.value.trim();
+        refreshZonePill(milesClient);
+        scheduleSave();
+      }
+    }
+    if (t.matches('input[data-client-address]')) {
+      var addressId = t.getAttribute('data-client-address');
+      var addressClient = state.workspace.clients.find(function (c) { return c.id === addressId; });
+      if (addressClient) {
+        addressClient.address = t.value.trim();
         scheduleSave();
       }
     }
@@ -1380,9 +1470,10 @@
         flagged[flag.getAttribute('data-client-flag')] = flag.checked;
         var card = flag.closest('[data-client-card]');
         if (card && flag.getAttribute('data-client-flag') === 'inPerson') {
-          card.querySelectorAll('.client-miles, .client-miles__hint').forEach(function (el) {
+          card.querySelectorAll('.client-miles, .client-miles__hint, .zone-pill').forEach(function (el) {
             el.classList.toggle('is-hidden', !flag.checked);
           });
+          refreshZonePill(flagged);
         }
         scheduleSave();
       }
@@ -1449,7 +1540,7 @@
         mutate(function () {
           var board = activeBoard();
           var day = board.days.find(function (d) { return d.id === dayId; });
-          if (day) day.slots.push({ id: uid('slot'), time: '', status: '', notes: '', lastDay: '' });
+          if (day) day.slots.push({ id: uid('slot'), time: '', status: '', notes: '', dob: '', parExpires: '', lastDay: '' });
         });
       }
       if (action === 'toggle-day-color' && dayId) {
@@ -1543,7 +1634,7 @@
     var day = board.days[idx];
     if (!day) return;
     mutate(function () {
-      day.slots.push({ id: uid('slot'), time: '', status: '', notes: '', lastDay: '' });
+      day.slots.push({ id: uid('slot'), time: '', status: '', notes: '', dob: '', parExpires: '', lastDay: '' });
     });
   });
 
@@ -1557,7 +1648,7 @@
         id: uid('day'),
         name: name.trim(),
         color: board.days.length % 2 ? 'maroon' : 'blue',
-        slots: [{ id: uid('slot'), time: '', status: '', notes: '', lastDay: '' }]
+        slots: [{ id: uid('slot'), time: '', status: '', notes: '', dob: '', parExpires: '', lastDay: '' }]
       });
     });
   });
@@ -1588,7 +1679,11 @@
       mutate(function () {
         if (state.modalMode === 'edit-client' && state.modalContext && state.modalContext.id) {
           var existing = state.workspace.clients.find(function (c) { return c.id === state.modalContext.id; });
-          if (existing) Object.assign(existing, data);
+          if (existing) {
+            var approved = existing.mileageZoneApproved;
+            Object.assign(existing, data);
+            existing.mileageZoneApproved = approved;
+          }
         } else {
           state.workspace.clients.push(Object.assign({ id: uid('client') }, data));
         }
@@ -1605,19 +1700,28 @@
   }
 
   function scheduleRows() {
-    var rows = [['Board', 'Day', 'Time', 'Status', 'Client / notes', 'Last day']];
+    var rows = [['Board', 'Day', 'Time', 'Status', 'Client / notes', 'Date of birth', 'PAR expiration']];
     (state.workspace.boards || []).forEach(function (board) {
       (board.days || []).forEach(function (day) {
         (day.slots || []).forEach(function (slot) {
-          rows.push([board.name || '', day.name || '', slot.time || '', slot.status || '', slot.notes || '', slot.lastDay || '']);
+          var linked = findClientByName(slot.notes);
+          rows.push([
+            board.name || '',
+            day.name || '',
+            slot.time || '',
+            slot.status || '',
+            slot.notes || '',
+            (linked && linked.dob) || slot.dob || '',
+            (linked && linked.parExpires) || slot.parExpires || ''
+          ]);
         });
       });
     });
     rows.push([]);
     rows.push(['Clients']);
-    rows.push(['Name', 'Sessions', 'Hours', 'Phone', 'Email', 'Agency', 'Parents', 'Service coordinator', 'Tasks']);
+    rows.push(['Name', 'Sessions', 'Hours', 'Phone', 'Email', 'Agency', 'Parents', 'Service coordinator', 'Address', 'DOB', 'PAR ends', 'Tasks']);
     (state.workspace.clients || []).forEach(function (c) {
-      rows.push([c.name || '', c.sessions || '', c.hours || '', c.phone || '', c.email || '', c.agency || '', c.parents || '', c.serviceCoordinator || '', c.tasks || '']);
+      rows.push([c.name || '', c.sessions || '', c.hours || '', c.phone || '', c.email || '', c.agency || '', c.parents || '', c.serviceCoordinator || '', c.address || '', c.dob || '', c.parExpires || '', c.tasks || '']);
     });
     return rows;
   }

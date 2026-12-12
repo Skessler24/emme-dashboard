@@ -7,9 +7,7 @@ import { currentBoard } from './schedulingService';
  * Updates each provider's existing schedule workbook in
  * EMME/LEADERSHIP TEAM/EMME Processes/Referral Process/Provider Schedules.
  * The sheet stays in the Sam Schedule layout: one table per weekday, with
- * appointment time, status, client name, and Date of Last Visit.
- * Date of Last Visit is the day the client turns 3, or the day their
- * Medicaid or insurance PAR ends, whichever comes first.
+ * appointment time, status, client name, Date of birth, and PAR expiration.
  */
 
 const STATUSES = [
@@ -40,7 +38,7 @@ const DAY_HEADER: Record<string, string> = {
   friday: 'Fri Appointment Time ',
 };
 
-type Slot = { time?: string; status?: string; notes?: string; lastDay?: string };
+type Slot = { time?: string; status?: string; notes?: string; lastDay?: string; dob?: string; parExpires?: string };
 type Day = { name?: string; slots?: Slot[] };
 type Client = { name?: string; dob?: string; parExpires?: string };
 type Workspace = { boards?: Array<{ name?: string; days?: Day[] }>; clients?: Client[] };
@@ -177,6 +175,16 @@ function visitForSlot(slot: Slot, clients: Client[] | undefined): string {
   return computed || String(slot.lastDay || '').trim();
 }
 
+function dobForSlot(slot: Slot, clients: Client[] | undefined): string {
+  const linked = clientForNotes(clients, String(slot.notes || ''));
+  return String((linked && linked.dob) || slot.dob || '').trim();
+}
+
+function parForSlot(slot: Slot, clients: Client[] | undefined): string {
+  const linked = clientForNotes(clients, String(slot.notes || ''));
+  return String((linked && linked.parExpires) || slot.parExpires || '').trim();
+}
+
 function weekdayFromHeader(text: string): string {
   const raw = String(text || '').trim();
   const lowered = raw.toLowerCase();
@@ -207,8 +215,9 @@ export async function buildScheduleWorkbook(workspace: Workspace): Promise<Buffe
   sheet.getColumn(1).width = 28;
   sheet.getColumn(2).width = 26;
   sheet.getColumn(3).width = 36;
-  sheet.getColumn(4).width = 22;
-  sheet.getColumn(6).width = 32;
+  sheet.getColumn(4).width = 18;
+  sheet.getColumn(5).width = 18;
+  sheet.getColumn(7).width = 32;
 
   const usedNames = new Set<string>();
   let row = 1;
@@ -217,19 +226,22 @@ export async function buildScheduleWorkbook(workspace: Workspace): Promise<Buffe
     const slots = (day.slots || []).filter(function (slot) {
       return String(slot.time || '').trim() || String(slot.status || '').trim() || String(slot.notes || '').trim();
     });
-    const data = (slots.length ? slots : [{ time: '', status: '', notes: '', lastDay: '' }]).map(function (slot) {
+    const data = (slots.length ? slots : [{ time: '', status: '', notes: '', dob: '', parExpires: '', lastDay: '' }]).map(function (slot) {
       const fraction = timeFraction(String(slot.time || ''));
-      const visitText = visitForSlot(slot, workspace.clients);
-      const visit = parseLooseDate(visitText);
+      const dobText = dobForSlot(slot, workspace.clients);
+      const parText = parForSlot(slot, workspace.clients);
+      const dob = parseLooseDate(dobText);
+      const par = parseLooseDate(parText);
       return [
         fraction == null ? String(slot.time || '') : fraction,
         spreadsheetStatus(String(slot.status || '')),
         String(slot.notes || ''),
-        visit ? excelDateSerial(visit) : visitText,
+        dob ? excelDateSerial(dob) : dobText,
+        par ? excelDateSerial(par) : parText,
       ];
     });
     const headerRow = row;
-    sheet.getCell(headerRow, 6).value = 'Notes, Upcoming Changes';
+    sheet.getCell(headerRow, 7).value = 'Notes, Upcoming Changes';
     sheet.addTable({
       name: tableName(key, usedNames),
       ref: 'A' + headerRow,
@@ -238,15 +250,18 @@ export async function buildScheduleWorkbook(workspace: Workspace): Promise<Buffe
         { name: timeHeader(key), filterButton: true },
         { name: 'Status ', filterButton: true },
         { name: 'Notes (i.e. client names)', filterButton: true },
-        { name: 'Date of Last Visit', filterButton: true },
+        { name: 'Date of birth', filterButton: true },
+        { name: 'PAR expiration', filterButton: true },
       ],
       rows: data,
     });
     for (let i = 0; i < data.length; i++) {
       const timeCell = sheet.getCell(headerRow + 1 + i, 1);
       if (typeof timeCell.value === 'number') timeCell.numFmt = 'h:mm AM/PM';
-      const visitCell = sheet.getCell(headerRow + 1 + i, 4);
-      if (typeof visitCell.value === 'number' && visitCell.value > 1000) visitCell.numFmt = 'mm/dd/yyyy';
+      [4, 5].forEach(function (col) {
+        const dateCell = sheet.getCell(headerRow + 1 + i, col);
+        if (typeof dateCell.value === 'number' && dateCell.value > 1000) dateCell.numFmt = 'mm/dd/yyyy';
+      });
     }
     const statusStart = headerRow + 1;
     const statusEnd = headerRow + data.length;
@@ -433,7 +448,7 @@ function dayBlocks(sheet: ExcelJS.Worksheet): DayBlock[] {
       continue;
     }
     if (!block) continue;
-    const filled = [1, 2, 3, 4].some(function (col) { return cellPlain(row.getCell(col)) !== ''; });
+    const filled = [1, 2, 3, 4, 5].some(function (col) { return cellPlain(row.getCell(col)) !== ''; });
     if (!filled) {
       block = null;
       continue;
@@ -478,6 +493,13 @@ export async function applyScheduleWorkbook(bytes: Uint8Array, workspace: Worksp
       sheet.insertRow(insertAt, []);
       block.rows.push(insertAt);
     }
+    const header = sheet.getRow(block.headerRow);
+    if (!/date of birth/i.test(cellPlain(header.getCell(4)))) {
+      header.getCell(4).value = 'Date of birth';
+    }
+    if (!/par/i.test(cellPlain(header.getCell(5)))) {
+      header.getCell(5).value = 'PAR expiration';
+    }
     slots.forEach(function (slot, index) {
       const row = sheet.getRow(block.rows[index]);
       const fraction = timeFraction(String(slot.time || ''));
@@ -485,7 +507,8 @@ export async function applyScheduleWorkbook(bytes: Uint8Array, workspace: Worksp
       if (typeof row.getCell(1).value === 'number') row.getCell(1).numFmt = 'h:mm AM/PM';
       row.getCell(2).value = spreadsheetStatus(String(slot.status || ''));
       row.getCell(3).value = String(slot.notes || '');
-      writeVisitCell(row.getCell(4), visitForSlot(slot, workspace.clients));
+      writeVisitCell(row.getCell(4), dobForSlot(slot, workspace.clients));
+      writeVisitCell(row.getCell(5), parForSlot(slot, workspace.clients));
     });
     for (let index = slots.length; index < block.rows.length; index++) {
       const row = sheet.getRow(block.rows[index]);
@@ -493,6 +516,7 @@ export async function applyScheduleWorkbook(bytes: Uint8Array, workspace: Worksp
       row.getCell(2).value = null;
       row.getCell(3).value = null;
       row.getCell(4).value = null;
+      row.getCell(5).value = null;
     }
   }
   return Buffer.from(await workbook.xlsx.writeBuffer());

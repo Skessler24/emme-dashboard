@@ -16,7 +16,7 @@ const TILES = [
   { id: 'referrals', href: '#/referrals', title: 'Referrals', text: 'Incoming referrals' },
   { id: 'staff', href: '#/staff', title: 'Staff Information', text: 'Trainings and open notes' },
   { id: 'expectations', href: '#/expectations', title: 'Staff Expectations', text: 'Openings, mileage, and compliance' },
-  { id: 'reflective-supervision', href: '#/reflective-supervision', title: 'Reflective Supervision', text: 'Observation process files' },
+  { id: 'reflective-supervision', href: '#/reflective-supervision', title: 'Reflective Supervision', text: 'Provider Word docs from SharePoint' },
 ];
 
 function useHash(): string {

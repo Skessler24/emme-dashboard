@@ -295,3 +295,181 @@ export async function listObservationProcess(relative: string[]): Promise<{ path
   const items = await listDriveChildren(siteId, segments);
   return { path: '/' + segments.join('/'), webUrl: folder.webUrl, items };
 }
+
+export type ReflectiveDoc = {
+  key: string;
+  name: string;
+  providerName: string;
+  staffEmail: string;
+  webUrl: string;
+  lastModified: string;
+  nextDate: string;
+};
+
+type ReflectiveMeta = {
+  key: string;
+  nextDate?: string;
+  staffEmail?: string;
+};
+
+const RS_DATES_BLOB = 'reflective-supervision/dates.json';
+
+function docKey(name: string, webUrl: string): string {
+  return (String(name || '').trim().toLowerCase() + '|' + String(webUrl || '').trim().toLowerCase()).slice(0, 300);
+}
+
+function providerLabel(fileName: string): string {
+  return String(fileName || '')
+    .replace(/\.(docx?|pdf)$/i, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b(rs|reflective|supervision|observation|process|form|20\d{2})\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseDateFromName(fileName: string): string {
+  const text = String(fileName || '');
+  const iso = text.match(/(20\d{2})[-_.](\d{1,2})[-_.](\d{1,2})/);
+  if (iso) {
+    return iso[2].padStart(2, '0') + '/' + iso[3].padStart(2, '0') + '/' + iso[1];
+  }
+  const us = text.match(/(\d{1,2})[-_.](\d{1,2})[-_.](20\d{2})/);
+  if (us) {
+    return us[1].padStart(2, '0') + '/' + us[2].padStart(2, '0') + '/' + us[3];
+  }
+  return '';
+}
+
+async function readReflectiveMeta(): Promise<ReflectiveMeta[]> {
+  const conn = process.env.AZURE_STORAGE_CONNECTION_STRING || '';
+  if (!conn) return [];
+  try {
+    const { BlobServiceClient } = await import('@azure/storage-blob');
+    const blob = BlobServiceClient.fromConnectionString(conn)
+      .getContainerClient(process.env.AZURE_STORAGE_CONTAINER || 'emme-reports')
+      .getBlockBlobClient(RS_DATES_BLOB);
+    if (!(await blob.exists())) return [];
+    const parsed = JSON.parse((await blob.downloadToBuffer()).toString('utf8'));
+    return Array.isArray(parsed) ? parsed as ReflectiveMeta[] : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+async function writeReflectiveMeta(rows: ReflectiveMeta[]): Promise<void> {
+  const conn = process.env.AZURE_STORAGE_CONNECTION_STRING || '';
+  if (!conn) throw new GraphError(503, 'Storage is not configured for Reflective Supervision dates.');
+  const { BlobServiceClient } = await import('@azure/storage-blob');
+  const container = BlobServiceClient.fromConnectionString(conn)
+    .getContainerClient(process.env.AZURE_STORAGE_CONTAINER || 'emme-reports');
+  await container.createIfNotExists();
+  const payload = JSON.stringify(rows);
+  await container.getBlockBlobClient(RS_DATES_BLOB).upload(payload, Buffer.byteLength(payload), {
+    blobHTTPHeaders: { blobContentType: 'application/json' },
+  });
+}
+
+async function collectWordDocs(siteId: string, segments: string[], depth: number): Promise<ObservationItem[]> {
+  const items = await listDriveChildren(siteId, segments);
+  const files: ObservationItem[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item.kind === 'file') {
+      if (/\.(docx?|pdf)$/i.test(item.name)) files.push(item);
+      continue;
+    }
+    if (depth >= 2) continue;
+    const nested = await collectWordDocs(siteId, segments.concat([item.name]), depth + 1);
+    nested.forEach(function (file) { files.push(file); });
+  }
+  return files;
+}
+
+export async function listReflectiveSupervisionDocs(): Promise<{
+  path: string;
+  folderUrl: string;
+  documents: ReflectiveDoc[];
+}> {
+  const siteId = await observationSiteId();
+  const folder = await folderOnSite(siteId, RS_OBSERVATION_ROOT);
+  if (!folder) throw new GraphError(404, 'The Reflective Supervision folder was not found.');
+  const files = await collectWordDocs(siteId, RS_OBSERVATION_ROOT, 0);
+  const meta = await readReflectiveMeta();
+  const byKey = new Map(meta.map(function (row) { return [row.key, row]; }));
+  const documents = files.map(function (file) {
+    const key = docKey(file.name, file.webUrl);
+    const saved = byKey.get(key);
+    return {
+      key,
+      name: file.name,
+      providerName: providerLabel(file.name) || file.name,
+      staffEmail: String((saved && saved.staffEmail) || ''),
+      webUrl: file.webUrl,
+      lastModified: file.lastModified,
+      nextDate: String((saved && saved.nextDate) || parseDateFromName(file.name) || ''),
+    };
+  });
+  documents.sort(function (a, b) {
+    return a.providerName.localeCompare(b.providerName, undefined, { sensitivity: 'base' });
+  });
+  return {
+    path: '/' + RS_OBSERVATION_ROOT.join('/'),
+    folderUrl: folder.webUrl,
+    documents,
+  };
+}
+
+export async function reflectiveSupervisionForProvider(email: string, displayName: string): Promise<ReflectiveDoc | null> {
+  const docs = await listReflectiveSupervisionDocs();
+  const providerEmail = emmeEmail(email);
+  const byEmail = docs.documents.find(function (doc) {
+    return providerEmail && emmeEmail(doc.staffEmail) === providerEmail;
+  });
+  if (byEmail) return byEmail;
+  let best: ReflectiveDoc | null = null;
+  let bestScore = 0;
+  docs.documents.forEach(function (doc) {
+    const score = Math.max(
+      providerMatchScore(doc.providerName, displayName, providerEmail),
+      providerMatchScore(doc.name, displayName, providerEmail),
+    );
+    if (score > bestScore) {
+      bestScore = score;
+      best = doc;
+    }
+  });
+  return bestScore >= 75 ? best : null;
+}
+
+export async function saveReflectiveSupervisionDate(
+  keyOrName: string,
+  nextDate: string,
+  staffEmail: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const key = String(keyOrName || '').trim();
+  if (!key) return { ok: false, error: 'Document is required' };
+  try {
+    const listed = await listReflectiveSupervisionDocs();
+    const match = listed.documents.find(function (doc) {
+      return doc.key === key || doc.name === key || doc.providerName === key;
+    });
+    if (!match) return { ok: false, error: 'That Reflective Supervision document was not found' };
+    const rows = await readReflectiveMeta();
+    const existing = rows.find(function (row) { return row.key === match.key; });
+    if (existing) {
+      existing.nextDate = String(nextDate || '').trim();
+      if (staffEmail) existing.staffEmail = emmeEmail(staffEmail) || existing.staffEmail;
+    } else {
+      rows.push({
+        key: match.key,
+        nextDate: String(nextDate || '').trim(),
+        staffEmail: emmeEmail(staffEmail),
+      });
+    }
+    await writeReflectiveMeta(rows);
+    return { ok: true };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Could not save the next date';
+    return { ok: false, error: message.slice(0, 200) };
+  }
+}

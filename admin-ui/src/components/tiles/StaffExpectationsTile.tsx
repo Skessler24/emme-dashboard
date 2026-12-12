@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type Row } from '../../api';
+import { api, type Me, type Row } from '../../api';
 import { DataTable } from '../DataTable';
 
 type SummaryFile = {
@@ -12,21 +12,37 @@ type SummaryFile = {
   };
 };
 
+type OpeningSoon = {
+  staffName?: string;
+  staffEmail?: string;
+  client?: string;
+  day?: string;
+  time?: string;
+  reason?: string;
+  opensOn?: string;
+  thirdBirthday?: string;
+  parExpires?: string;
+};
+
 export function StaffExpectationsTile() {
   const [openings, setOpenings] = useState<Row[]>([]);
+  const [openingSoon, setOpeningSoon] = useState<Row[]>([]);
+  const [parExpiring, setParExpiring] = useState<Row[]>([]);
   const [mileage, setMileage] = useState<Row[]>([]);
   const [cancellations, setCancellations] = useState<Row[]>([]);
   const [compliance, setCompliance] = useState<Row[]>([]);
   const [error, setError] = useState('');
   const [mileageNote, setMileageNote] = useState('');
+  const [canApproveZone, setCanApproveZone] = useState(false);
 
   function loadLists() {
     Promise.all([
-      api<{ staff: SummaryFile[] }>('/api/scheduling/openings'),
+      api<{ staff: SummaryFile[]; openingSoon?: { spots?: OpeningSoon[]; parExpiring?: OpeningSoon[] } }>('/api/scheduling/openings'),
       api<{ mileage: Row[]; syncError?: string }>('/api/mileage'),
       api<{ cancellations: Row[] }>('/api/cancellations'),
       api<{ rows: Row[] }>('/api/documentation-compliance'),
-    ]).then(([openingData, mileageData, cancellationData, complianceData]) => {
+      api<Me>('/api/me'),
+    ]).then(([openingData, mileageData, cancellationData, complianceData, me]) => {
       const flat: Row[] = [];
       (openingData.staff || []).forEach((file) => {
         const slots = file.summary?.openings || [];
@@ -46,10 +62,32 @@ export function StaffExpectationsTile() {
         });
       });
       setOpenings(flat);
+      const soon = (openingData.openingSoon?.spots || []).map((row, index) => ({
+        id: 'soon:' + index,
+        staffName: row.staffName || '',
+        client: row.client || '',
+        day: row.day || '',
+        time: row.time || '',
+        reason: row.reason || '',
+        opensOn: row.opensOn || '',
+        thirdBirthday: row.thirdBirthday || '',
+        parExpires: row.parExpires || '',
+      }));
+      setOpeningSoon(soon);
+      setParExpiring((openingData.openingSoon?.parExpiring || []).map((row, index) => ({
+        id: 'par:' + index,
+        staffName: row.staffName || '',
+        client: row.client || '',
+        opensOn: row.opensOn || '',
+        parExpires: row.parExpires || '',
+        day: row.day || '',
+        time: row.time || '',
+      })));
       setMileage(mileageData.mileage || []);
       setMileageNote(mileageData.syncError || '');
       setCancellations(cancellationData.cancellations || []);
       setCompliance(complianceData.rows || []);
+      setCanApproveZone(!!me.canApproveMileageZone);
       setError('');
     }).catch((err: Error) => setError(err.message));
   }
@@ -69,6 +107,24 @@ export function StaffExpectationsTile() {
     }
   }
 
+  async function approveZone(row: Row) {
+    setError('');
+    try {
+      await api('/api/mileage', {
+        method: 'POST',
+        body: {
+          action: 'approve-zone',
+          staffEmail: row.staffEmail,
+          appointmentId: row.appointmentId,
+          clientName: row.client,
+        },
+      });
+      loadLists();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not approve the zone exception');
+    }
+  }
+
   return (
     <section>
       <h1>Staff expectations</h1>
@@ -76,27 +132,63 @@ export function StaffExpectationsTile() {
         Each provider has one schedule spreadsheet in SharePoint. It updates when they save their schedule in the app.
       </p>
       {error ? <p className="error">{error}</p> : null}
-      <h2>Openings</h2>
-      <DataTable
-        rows={openings}
-        empty="No provider spreadsheets yet. They appear after a provider saves a schedule."
-        columns={[
-          { key: 'employee', label: 'Staff' },
-          { key: 'date', label: 'Date' },
-          { key: 'day', label: 'Day' },
-          { key: 'time', label: 'Time' },
-          { key: 'status', label: 'Status' },
-        ]}
-      />
+      <div className="chart-pair">
+        <div>
+          <h2>Openings</h2>
+          <DataTable
+            rows={openings}
+            empty="No provider spreadsheets yet. They appear after a provider saves a schedule."
+            columns={[
+              { key: 'employee', label: 'Staff' },
+              { key: 'date', label: 'Date' },
+              { key: 'day', label: 'Day' },
+              { key: 'time', label: 'Time' },
+              { key: 'status', label: 'Status' },
+            ]}
+          />
+        </div>
+        <div>
+          <h2>Spots opening in next 30 days</h2>
+          <p className="muted">Based on the child’s 3rd birthday or PAR end date, whichever comes first.</p>
+          <DataTable
+            rows={openingSoon}
+            empty="No spots open from a 3rd birthday or PAR end in the next 30 days."
+            columns={[
+              { key: 'staffName', label: 'Staff' },
+              { key: 'client', label: 'Client' },
+              { key: 'opensOn', label: 'Opens on' },
+              { key: 'reason', label: 'Reason' },
+              { key: 'day', label: 'Day' },
+              { key: 'time', label: 'Time' },
+            ]}
+          />
+          <h2>PARs expiring in next 30 days</h2>
+          <DataTable
+            rows={parExpiring}
+            empty="No PARs expire in the next 30 days."
+            columns={[
+              { key: 'staffName', label: 'Staff' },
+              { key: 'client', label: 'Client' },
+              { key: 'parExpires', label: 'PAR ends' },
+              { key: 'opensOn', label: 'Opens on' },
+              { key: 'day', label: 'Day' },
+              { key: 'time', label: 'Time' },
+            ]}
+          />
+        </div>
+      </div>
       <h2>Mileage</h2>
-      <p className="muted">Each provider’s mileage form is in SharePoint under Payroll & Mileage. A nightly check adds a row when the client is marked In person, the visit is on the provider’s Outlook calendar, and IntakeQ shows the appointment happened. Confirm a row when it is ready for billing.</p>
+      <p className="muted">
+        Each provider’s mileage form is in SharePoint under Payroll & Mileage. In-person trips must stay within 5 miles of home
+        (provider SharePoint map) unless Jenny or SB approves. Confirm a row when it is ready for billing.
+      </p>
       {mileageNote ? <p className="error">{mileageNote}</p> : null}
       {mileage.length === 0 ? <p className="empty">No mileage yet. It appears after a provider marks a client In person, enters average miles, and both Outlook and IntakeQ show the visit.</p> : (
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Staff</th><th>Date</th><th>Client</th><th>Service</th><th>Miles</th><th>Amount</th><th>Billing</th><th></th>
+                <th>Staff</th><th>Date</th><th>Client</th><th>Service</th><th>Miles</th><th>Zone</th><th>Amount</th><th>Billing</th><th></th>
               </tr>
             </thead>
             <tbody>
@@ -107,11 +199,19 @@ export function StaffExpectationsTile() {
                   <td>{String(row.client || '')}</td>
                   <td>{String(row.service || '')}</td>
                   <td>{String(row.miles ?? '')}</td>
+                  <td>{String(row.zoneStatus || '')}</td>
                   <td>{typeof row.amount === 'number' ? '$' + row.amount.toFixed(2) : String(row.amount || '')}</td>
                   <td>{String(row.billing || '')}</td>
-                  <td>
-                    {row.billing === 'Confirmed' ? null : (
-                      <button type="button" className="btn btn--ghost" onClick={() => confirmMileage(row)}>Confirm</button>
+                  <td className="row-actions">
+                    {String(row.billing || '') === 'Confirmed' ? null : (
+                      <>
+                        {/zone approval/i.test(String(row.billing || '')) && canApproveZone ? (
+                          <button type="button" className="btn btn--ghost" onClick={() => approveZone(row)}>Approve zone</button>
+                        ) : null}
+                        {/zone approval/i.test(String(row.billing || '')) ? null : (
+                          <button type="button" className="btn btn--ghost" onClick={() => confirmMileage(row)}>Confirm</button>
+                        )}
+                      </>
                     )}
                   </td>
                 </tr>

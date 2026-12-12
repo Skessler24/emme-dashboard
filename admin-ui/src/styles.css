@@ -116,6 +116,48 @@ th, td { text-align: left; padding: 0.5rem 0.45rem; border-bottom: 1px solid var
 th { color: var(--green); font-size: 0.78rem; letter-spacing: 0.02em; }
 .muted, .empty { color: var(--muted); }
 .error { color: var(--danger); }
+.chart-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+.row-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.hub-tiles {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 0.85rem;
+}
+.hub-tile {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--green);
+  border-radius: 1rem;
+  overflow: hidden;
+  display: grid;
+}
+.hub-tile:nth-child(even) { border-left-color: #c98a8e; }
+.hub-tile__link {
+  display: grid;
+  gap: 0.25rem;
+  padding: 1rem 1.05rem 0.75rem;
+  text-decoration: none;
+  color: inherit;
+}
+.hub-tile__link strong { color: var(--green); font-size: 1.05rem; }
+.hub-tile__link span { color: var(--muted); font-size: 0.86rem; }
+.hub-tile__meta { font-size: 0.78rem !important; }
+.hub-tile__action { color: var(--green) !important; font-weight: 700; margin-top: 0.35rem; }
+.hub-tile__form {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0 1.05rem 1rem;
+  border-top: 1px dashed var(--line);
+  padding-top: 0.75rem;
+}
 .messages { max-height: 28rem; overflow: auto; display: grid; gap: 0.75rem; }
 .message {
   border: 1px solid var(--line);

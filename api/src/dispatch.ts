@@ -3,9 +3,20 @@ import { GraphError } from './graphClient';
 import { IntakeQError, complianceByStaff, getCancellations, getInvoices, getNoteSummaries } from './intakeQService';
 import { asText, FnContext, HttpRequest, json, methodOf, queryOf, readBody, restParts } from './http';
 import { addAlert, addMessage, endAlert, listAlerts, listMessages, markSeen, replyToMessage, unreadCount } from './conversationStore';
-import { confirmMileageRow, syncAllMileageLogs } from './mileageWorkbook';
-import { listObservationProcess, searchProviderLibraries } from './providerSetup';
-import { availabilityForWindow } from './schedulingService';
+import {
+  approveClientMileageZone,
+  approveMileageZone,
+  canApproveMileageZone,
+  confirmMileageRow,
+  syncAllMileageLogs,
+} from './mileageWorkbook';
+import {
+  listReflectiveSupervisionDocs,
+  reflectiveSupervisionForProvider,
+  saveReflectiveSupervisionDate,
+  searchProviderLibraries,
+} from './providerSetup';
+import { availabilityForWindow, upcomingSpotsFromWorkspaces } from './schedulingService';
 import {
   LISTS,
   createItem,
@@ -79,6 +90,7 @@ async function me(context: FnContext, req: HttpRequest): Promise<void> {
     email: principal.email,
     name: principal.name,
     adminCheck: admin.check,
+    canApproveMileageZone: canApproveMileageZone(principal.email),
   });
 }
 
@@ -386,6 +398,25 @@ async function mileage(context: FnContext, req: HttpRequest): Promise<void> {
       json(context, result.ok ? 200 : 400, result);
       return;
     }
+    if (body.action === 'approve-zone') {
+      const admin = await requireAdmin(context, req);
+      if (!admin) return;
+      if (!canApproveMileageZone(admin.email)) {
+        json(context, 403, { error: 'Only Jenny or SB can approve travel outside the 5-mile zone.' });
+        return;
+      }
+      const staffEmail = asText(body.staffEmail, 200);
+      const appointmentId = asText(body.appointmentId, 80);
+      const clientName = asText(body.clientName, 200);
+      const rowResult = await approveMileageZone(staffEmail, appointmentId);
+      if (!rowResult.ok) {
+        json(context, 400, rowResult);
+        return;
+      }
+      if (clientName) await approveClientMileageZone(staffEmail, clientName);
+      json(context, 200, { ok: true });
+      return;
+    }
     const automated = automationAuthorized(req);
     const user = automated ? null : await requireUser(context, req);
     if (!automated && !user) return;
@@ -590,28 +621,52 @@ async function scheduling(context: FnContext, req: HttpRequest): Promise<void> {
     const admin = await requireAdmin(context, req);
     if (!admin) return;
     const files = await readLatestScheduleSummaries();
-    json(context, 200, { source: 'sharepoint-schedule-summaries', staff: files });
+    const spots = await upcomingSpotsFromWorkspaces(30);
+    json(context, 200, {
+      source: 'sharepoint-schedule-summaries',
+      staff: files,
+      openingSoon: spots,
+    });
     return;
   }
   json(context, 404, { error: 'Not found' });
 }
 
 async function reflectiveSupervision(context: FnContext, req: HttpRequest): Promise<void> {
-  const admin = await requireAdmin(context, req);
-  if (!admin) return;
-  if (methodOf(req) !== 'GET') {
-    json(context, 405, { error: 'Method not allowed' });
+  const verb = methodOf(req);
+  const parts = restParts(req);
+  if (verb === 'GET' && parts[0] === 'me') {
+    const user = await requireUser(context, req);
+    if (!user) return;
+    const mine = await reflectiveSupervisionForProvider(user.email, user.name);
+    json(context, 200, { source: 'sharepoint', document: mine });
     return;
   }
-  const raw = queryOf(req, 'path');
-  const relative = raw.split('/').filter(Boolean);
-  const folder = await listObservationProcess(relative);
-  json(context, 200, {
-    source: 'sharepoint',
-    path: folder.path,
-    webUrl: folder.webUrl,
-    items: folder.items,
-  });
+  if (verb === 'GET') {
+    const admin = await requireAdmin(context, req);
+    if (!admin) return;
+    const docs = await listReflectiveSupervisionDocs();
+    json(context, 200, {
+      source: 'sharepoint',
+      documents: docs.documents,
+      folderUrl: docs.folderUrl,
+      path: docs.path,
+    });
+    return;
+  }
+  if (verb === 'POST') {
+    const admin = await requireAdmin(context, req);
+    if (!admin) return;
+    const body = readBody(req);
+    const result = await saveReflectiveSupervisionDate(
+      asText(body.documentKey || body.name, 240),
+      asText(body.nextDate, 40),
+      asText(body.staffEmail, 200),
+    );
+    json(context, result.ok ? 200 : 400, result);
+    return;
+  }
+  json(context, 405, { error: 'Method not allowed' });
 }
 
 const AREAS: Record<string, (context: FnContext, req: HttpRequest) => Promise<void>> = {

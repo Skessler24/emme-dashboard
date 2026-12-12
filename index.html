@@ -298,6 +298,24 @@
       line-height: 1.6;
     }
 
+
+    .rs-panel {
+      background: var(--color-surface, #fff);
+      border: 1px solid rgba(8,67,57,0.12);
+      border-left: 4px solid var(--color-green, #084339);
+      border-radius: 1rem;
+      padding: 1rem 1.1rem;
+      margin: 0 0 1.25rem;
+    }
+    .rs-panel h2 {
+      font-family: var(--font-display, Comfortaa, cursive);
+      color: var(--color-green, #084339);
+      margin: 0 0 0.35rem;
+      font-size: 1.15rem;
+    }
+    .rs-panel p { margin: 0.2rem 0; color: rgba(8,67,57,0.7); }
+    .rs-panel__actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.75rem; align-items: center; }
+
     /* ── COMPONENTS — SECTION HEADING ── */
     .section-heading {
       font-family: var(--font-display);
@@ -1616,6 +1634,16 @@
           </ul>
         </section>
 
+
+        <section id="js-rs-section" class="rs-panel is-hidden" aria-label="Reflective Supervision">
+          <h2>Reflective Supervision</h2>
+          <p id="js-rs-status">Loading your Reflective Supervision document…</p>
+          <p id="js-rs-date" class="is-hidden"></p>
+          <div class="rs-panel__actions">
+            <a id="js-rs-link" class="btn btn--green is-hidden" href="#" target="_blank" rel="noopener noreferrer">Open your document</a>
+          </div>
+        </section>
+
         <section id="js-admin-section" class="is-hidden" aria-labelledby="admin-heading">
           <h2 class="section-heading" id="admin-heading">Admin</h2>
           <ul class="card-grid" role="list">
@@ -1667,6 +1695,17 @@
                   <p class="card__desc">Openings, mileage, cancellations, and documentation</p>
                 </div>
                 <span class="card__action btn btn--yellow" aria-hidden="true">Open →</span>
+              </a>
+            </li>
+
+            <li role="listitem">
+              <a class="card card--green" href="admin/index.html#/reflective-supervision">
+                <div class="card__icon-wrap card__icon-wrap--green" aria-hidden="true"><i data-lucide="book-heart" class="icon-md"></i></div>
+                <div class="card__body">
+                  <h3 class="card__title">Reflective Supervision</h3>
+                  <p class="card__desc">Provider Word docs from SharePoint</p>
+                </div>
+                <span class="card__action btn btn--green" aria-hidden="true">Open →</span>
               </a>
             </li>
           </ul>
@@ -2912,6 +2951,7 @@
             if (announce && AdminHome.isAdmin) announce.classList.remove('is-hidden');
           } catch (_) {}
           AdminHome.loadAlerts();
+          AdminHome.loadReflectiveSupervision();
           const announceForm = document.getElementById('js-announce-form');
           if (announceForm) announceForm.addEventListener('submit', AdminHome.postAnnouncement);
           const announceList = document.getElementById('js-announce-list');
@@ -2963,6 +3003,42 @@
           block.classList.add('team-meet--today');
           block.open = true;
           status.textContent = 'Team meeting today at ' + when;
+        },
+
+        loadReflectiveSupervision: async function () {
+          const section = document.getElementById('js-rs-section');
+          const status = document.getElementById('js-rs-status');
+          const dateEl = document.getElementById('js-rs-date');
+          const link = document.getElementById('js-rs-link');
+          if (!section || !status || !link) return;
+          try {
+            const res = await fetch('/api/reflective-supervision/me', { credentials: 'include', headers: { Accept: 'application/json' } });
+            const data = await res.json().catch(function () { return {}; });
+            if (!res.ok) {
+              section.classList.add('is-hidden');
+              return;
+            }
+            const doc = data && data.document;
+            section.classList.remove('is-hidden');
+            if (!doc || !doc.webUrl) {
+              status.textContent = 'Your Reflective Supervision document will appear here once it is linked in SharePoint.';
+              dateEl.classList.add('is-hidden');
+              link.classList.add('is-hidden');
+              return;
+            }
+            status.textContent = doc.providerName || doc.name || 'Your Reflective Supervision document';
+            if (doc.nextDate) {
+              dateEl.textContent = 'Next proposed date: ' + doc.nextDate;
+              dateEl.classList.remove('is-hidden');
+            } else {
+              dateEl.textContent = 'Next proposed date: to be scheduled';
+              dateEl.classList.remove('is-hidden');
+            }
+            link.href = doc.webUrl;
+            link.classList.remove('is-hidden');
+          } catch (_) {
+            section.classList.add('is-hidden');
+          }
         },
         isAdmin: false,
         alertText: function (alert) {

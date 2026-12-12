@@ -3,11 +3,15 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.canApproveMileageZone = canApproveMileageZone;
+exports.zoneForMiles = zoneForMiles;
 exports.rowsFromWorkbook = rowsFromWorkbook;
 exports.mergeMileageRows = mergeMileageRows;
 exports.syncMileageWorkbook = syncMileageWorkbook;
 exports.syncAllMileageLogs = syncAllMileageLogs;
 exports.confirmMileageRow = confirmMileageRow;
+exports.approveMileageZone = approveMileageZone;
+exports.approveClientMileageZone = approveClientMileageZone;
 const storage_blob_1 = require("@azure/storage-blob");
 const exceljs_1 = __importDefault(require("exceljs"));
 const graphClient_1 = require("./graphClient");
@@ -19,10 +23,15 @@ const providerSetup_1 = require("./providerSetup");
  * A trip is logged only when the client tile is In person with average miles,
  * Outlook has that client on the provider's calendar that day, and IntakeQ
  * shows the appointment was kept.
+ *
+ * In-person travel stays within 5 miles of the provider's home (SharePoint map).
+ * Trips beyond 5 miles stay Pending Zone Approval until Jenny or SB confirms.
  */
 const RATE = 0.67;
+const ZONE_MILES = 5;
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const ID_HEADER = 'Dashboard Id';
+const ZONE_APPROVERS = ['jenriat@emmeco.org', 'jriat@emmeco.org', 'skeppler@emmeco.org'];
 function denverToday() {
     return new Intl.DateTimeFormat('en-CA', {
         timeZone: 'America/Denver',
@@ -60,6 +69,24 @@ function milesOf(client) {
     if (!Number.isFinite(raw) || raw <= 0 || raw > 400)
         return 0;
     return Math.round(raw * 10) / 10;
+}
+function zoneApproved(client) {
+    return client.mileageZoneApproved === true || client.mileageZoneApproved === 'true';
+}
+function canApproveMileageZone(email) {
+    return ZONE_APPROVERS.indexOf(String(email || '').trim().toLowerCase()) !== -1;
+}
+function zoneForMiles(miles, approved) {
+    if (!Number.isFinite(miles) || miles <= 0) {
+        return { ok: false, status: 'Need miles', billing: 'Pending' };
+    }
+    if (miles <= ZONE_MILES) {
+        return { ok: true, status: 'In zone', billing: 'Pending' };
+    }
+    if (approved) {
+        return { ok: true, status: 'Outside zone · approved', billing: 'Pending' };
+    }
+    return { ok: false, status: 'Outside 5-mile zone', billing: 'Pending Zone Approval' };
 }
 function appointmentDate(when) {
     const text = String(when || '').trim();
@@ -318,6 +345,8 @@ async function rowsFromWorkbook(bytes, staffName, staffEmail, path) {
         const miles = columns.miles ? cellNumber(row.getCell(columns.miles)) : 0;
         const safeMiles = Number.isFinite(miles) ? miles : 0;
         const amount = columns.amount ? cellNumber(row.getCell(columns.amount)) : NaN;
+        const billing = (columns.billing ? cellString(row.getCell(columns.billing)) : '') || 'Pending';
+        const zone = zoneForMiles(safeMiles, /approved/i.test(billing) && /zone/i.test(billing));
         rows.push({
             id: appointmentId || staffEmail + ':' + date + ':' + client,
             staffName,
@@ -328,9 +357,13 @@ async function rowsFromWorkbook(bytes, staffName, staffEmail, path) {
             miles: safeMiles,
             amount: Number.isFinite(amount) ? amount : money(safeMiles),
             intakeq: columns.intakeq ? cellString(row.getCell(columns.intakeq)) : '',
-            billing: (columns.billing ? cellString(row.getCell(columns.billing)) : '') || 'Pending',
+            billing,
             appointmentId,
             path,
+            zoneStatus: /zone approval/i.test(billing)
+                ? 'Outside 5-mile zone'
+                : (safeMiles > 0 && safeMiles <= ZONE_MILES ? 'In zone' : zone.status),
+            zoneApproved: /outside zone · approved/i.test(billing) || (/confirmed/i.test(billing) && safeMiles > ZONE_MILES),
         });
     });
     return rows;
@@ -446,6 +479,7 @@ function mergeMileageRows(options) {
         known.add(appointment.id);
         knownTrips.add(tripKey);
         added += 1;
+        const zone = zoneForMiles(miles, zoneApproved(client));
         rows.push({
             id: appointment.id,
             staffName: options.staffName,
@@ -456,9 +490,12 @@ function mergeMileageRows(options) {
             miles,
             amount: money(miles),
             intakeq: appointment.status || 'Confirmed',
-            billing: 'Pending',
+            billing: zone.billing,
             appointmentId: appointment.id,
             path: options.path,
+            address: String(client.address || '').trim(),
+            zoneStatus: zone.status,
+            zoneApproved: zoneApproved(client),
         });
     });
     rows.sort(function (a, b) {
@@ -625,17 +662,71 @@ async function confirmMileageRow(staffEmail, appointmentId) {
         const opened = await openWorkbook(bytes);
         const idCol = opened.map.columns.appointmentId;
         const billingCol = opened.map.columns.billing;
+        const milesCol = opened.map.columns.miles;
         if (!idCol)
             return { ok: false, error: 'That session is not on the mileage form' };
         if (!billingCol)
             return { ok: false, error: 'This form has no billing column to confirm' };
+        let found = false;
+        let blocked = '';
+        opened.sheet.eachRow(function (line, index) {
+            if (found || blocked || index <= opened.map.headerRow)
+                return;
+            if (cellString(line.getCell(idCol)) !== id)
+                return;
+            const miles = milesCol ? cellNumber(line.getCell(milesCol)) : 0;
+            const billing = cellString(line.getCell(billingCol));
+            const approvedAlready = /outside zone · approved/i.test(billing) || /zone approved/i.test(billing);
+            const zone = zoneForMiles(Number.isFinite(miles) ? miles : 0, approvedAlready);
+            if (!zone.ok && /zone approval/i.test(billing)) {
+                blocked = 'This trip is outside the 5-mile in-person zone. Jenny or SB must approve it before billing.';
+                return;
+            }
+            if (!zone.ok && Number.isFinite(miles) && miles > ZONE_MILES) {
+                blocked = 'This trip is outside the 5-mile in-person zone. Jenny or SB must approve it before billing.';
+                return;
+            }
+            line.getCell(billingCol).value = 'Confirmed';
+            found = true;
+        });
+        if (blocked)
+            return { ok: false, error: blocked };
+        if (!found)
+            return { ok: false, error: 'That session is not on the mileage form' };
+        const next = Buffer.from(await opened.workbook.xlsx.writeBuffer());
+        await writeWorkbook(form.segments.concat([form.fileName]), new Uint8Array(next));
+        return { ok: true };
+    }
+    catch (err) {
+        const message = err instanceof Error ? err.message : 'Could not confirm mileage';
+        return { ok: false, error: message.slice(0, 200) };
+    }
+}
+async function approveMileageZone(staffEmail, appointmentId) {
+    const email = String(staffEmail || '').trim().toLowerCase();
+    const id = String(appointmentId || '').trim();
+    if (!email || !id)
+        return { ok: false, error: 'Staff and appointment are required' };
+    try {
+        const staffName = await staffNameFor(email);
+        const form = await locateForm(staffName, email);
+        if (!form)
+            return { ok: false, error: 'No mileage form for this provider yet' };
+        const bytes = await readWorkbookBytes(form.segments.concat([form.fileName]));
+        if (!bytes)
+            return { ok: false, error: 'No mileage form for this provider yet' };
+        const opened = await openWorkbook(bytes);
+        const idCol = opened.map.columns.appointmentId;
+        const billingCol = opened.map.columns.billing;
+        if (!idCol || !billingCol)
+            return { ok: false, error: 'That session is not on the mileage form' };
         let found = false;
         opened.sheet.eachRow(function (line, index) {
             if (found || index <= opened.map.headerRow)
                 return;
             if (cellString(line.getCell(idCol)) !== id)
                 return;
-            line.getCell(billingCol).value = 'Confirmed';
+            line.getCell(billingCol).value = 'Outside zone · approved';
             found = true;
         });
         if (!found)
@@ -645,7 +736,46 @@ async function confirmMileageRow(staffEmail, appointmentId) {
         return { ok: true };
     }
     catch (err) {
-        const message = err instanceof Error ? err.message : 'Could not confirm mileage';
+        const message = err instanceof Error ? err.message : 'Could not approve the zone exception';
+        return { ok: false, error: message.slice(0, 200) };
+    }
+}
+/** Marks the matching in-person client as zone-approved in the provider workspace blob. */
+async function approveClientMileageZone(staffEmail, clientName) {
+    const email = String(staffEmail || '').trim().toLowerCase();
+    const name = String(clientName || '').trim();
+    if (!email || !name)
+        return { ok: false, error: 'Staff and client are required' };
+    const conn = process.env.AZURE_STORAGE_CONNECTION_STRING || '';
+    if (!conn)
+        return { ok: false, error: 'Scheduling storage is not configured' };
+    try {
+        const container = storage_blob_1.BlobServiceClient.fromConnectionString(conn).getContainerClient(process.env.AZURE_STORAGE_CONTAINER || 'emme-reports');
+        const blob = container.getBlockBlobClient('schedules/by-email/' + email.replace(/[^a-z0-9._-]/g, '_').slice(0, 120) + '.json');
+        if (!(await blob.exists()))
+            return { ok: false, error: 'No schedule workspace for that provider' };
+        const text = (await blob.downloadToBuffer()).toString('utf8');
+        let workspace = {};
+        try {
+            workspace = JSON.parse(text);
+        }
+        catch (_) {
+            return { ok: false, error: 'Could not read the provider workspace' };
+        }
+        const clients = workspace.clients || [];
+        const match = clients.find(function (client) { return namesMatch(String(client.name || ''), name); });
+        if (!match)
+            return { ok: false, error: 'That client was not found on the provider caseload' };
+        match.mileageZoneApproved = true;
+        workspace.clients = clients;
+        const payload = JSON.stringify(workspace);
+        await blob.upload(payload, Buffer.byteLength(payload), {
+            blobHTTPHeaders: { blobContentType: 'application/json' },
+        });
+        return { ok: true };
+    }
+    catch (err) {
+        const message = err instanceof Error ? err.message : 'Could not save the zone approval';
         return { ok: false, error: message.slice(0, 200) };
     }
 }
