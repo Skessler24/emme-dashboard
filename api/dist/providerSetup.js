@@ -1,4 +1,37 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RS_OBSERVATION_ROOT = exports.SCHEDULE_ROOT = exports.MILEAGE_ROOT = void 0;
 exports.emmeEmail = emmeEmail;
@@ -8,6 +41,9 @@ exports.resolveMileageRoot = resolveMileageRoot;
 exports.findExistingProviderFile = findExistingProviderFile;
 exports.searchProviderLibraries = searchProviderLibraries;
 exports.listObservationProcess = listObservationProcess;
+exports.listReflectiveSupervisionDocs = listReflectiveSupervisionDocs;
+exports.reflectiveSupervisionForProvider = reflectiveSupervisionForProvider;
+exports.saveReflectiveSupervisionDate = saveReflectiveSupervisionDate;
 const graphClient_1 = require("./graphClient");
 /**
  * Finds a provider's existing SharePoint folder by their emmeco.org email.
@@ -300,4 +336,158 @@ async function listObservationProcess(relative) {
         throw new graphClient_1.GraphError(404, 'That Reflective Supervision folder was not found.');
     const items = await listDriveChildren(siteId, segments);
     return { path: '/' + segments.join('/'), webUrl: folder.webUrl, items };
+}
+const RS_DATES_BLOB = 'reflective-supervision/dates.json';
+function docKey(name, webUrl) {
+    return (String(name || '').trim().toLowerCase() + '|' + String(webUrl || '').trim().toLowerCase()).slice(0, 300);
+}
+function providerLabel(fileName) {
+    return String(fileName || '')
+        .replace(/\.(docx?|pdf)$/i, '')
+        .replace(/[_-]+/g, ' ')
+        .replace(/\b(rs|reflective|supervision|observation|process|form|20\d{2})\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+function parseDateFromName(fileName) {
+    const text = String(fileName || '');
+    const iso = text.match(/(20\d{2})[-_.](\d{1,2})[-_.](\d{1,2})/);
+    if (iso) {
+        return iso[2].padStart(2, '0') + '/' + iso[3].padStart(2, '0') + '/' + iso[1];
+    }
+    const us = text.match(/(\d{1,2})[-_.](\d{1,2})[-_.](20\d{2})/);
+    if (us) {
+        return us[1].padStart(2, '0') + '/' + us[2].padStart(2, '0') + '/' + us[3];
+    }
+    return '';
+}
+async function readReflectiveMeta() {
+    const conn = process.env.AZURE_STORAGE_CONNECTION_STRING || '';
+    if (!conn)
+        return [];
+    try {
+        const { BlobServiceClient } = await Promise.resolve().then(() => __importStar(require('@azure/storage-blob')));
+        const blob = BlobServiceClient.fromConnectionString(conn)
+            .getContainerClient(process.env.AZURE_STORAGE_CONTAINER || 'emme-reports')
+            .getBlockBlobClient(RS_DATES_BLOB);
+        if (!(await blob.exists()))
+            return [];
+        const parsed = JSON.parse((await blob.downloadToBuffer()).toString('utf8'));
+        return Array.isArray(parsed) ? parsed : [];
+    }
+    catch (_) {
+        return [];
+    }
+}
+async function writeReflectiveMeta(rows) {
+    const conn = process.env.AZURE_STORAGE_CONNECTION_STRING || '';
+    if (!conn)
+        throw new graphClient_1.GraphError(503, 'Storage is not configured for Reflective Supervision dates.');
+    const { BlobServiceClient } = await Promise.resolve().then(() => __importStar(require('@azure/storage-blob')));
+    const container = BlobServiceClient.fromConnectionString(conn)
+        .getContainerClient(process.env.AZURE_STORAGE_CONTAINER || 'emme-reports');
+    await container.createIfNotExists();
+    const payload = JSON.stringify(rows);
+    await container.getBlockBlobClient(RS_DATES_BLOB).upload(payload, Buffer.byteLength(payload), {
+        blobHTTPHeaders: { blobContentType: 'application/json' },
+    });
+}
+async function collectWordDocs(siteId, segments, depth) {
+    const items = await listDriveChildren(siteId, segments);
+    const files = [];
+    for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.kind === 'file') {
+            if (/\.(docx?|pdf)$/i.test(item.name))
+                files.push(item);
+            continue;
+        }
+        if (depth >= 2)
+            continue;
+        const nested = await collectWordDocs(siteId, segments.concat([item.name]), depth + 1);
+        nested.forEach(function (file) { files.push(file); });
+    }
+    return files;
+}
+async function listReflectiveSupervisionDocs() {
+    const siteId = await observationSiteId();
+    const folder = await folderOnSite(siteId, exports.RS_OBSERVATION_ROOT);
+    if (!folder)
+        throw new graphClient_1.GraphError(404, 'The Reflective Supervision folder was not found.');
+    const files = await collectWordDocs(siteId, exports.RS_OBSERVATION_ROOT, 0);
+    const meta = await readReflectiveMeta();
+    const byKey = new Map(meta.map(function (row) { return [row.key, row]; }));
+    const documents = files.map(function (file) {
+        const key = docKey(file.name, file.webUrl);
+        const saved = byKey.get(key);
+        return {
+            key,
+            name: file.name,
+            providerName: providerLabel(file.name) || file.name,
+            staffEmail: String((saved && saved.staffEmail) || ''),
+            webUrl: file.webUrl,
+            lastModified: file.lastModified,
+            nextDate: String((saved && saved.nextDate) || parseDateFromName(file.name) || ''),
+        };
+    });
+    documents.sort(function (a, b) {
+        return a.providerName.localeCompare(b.providerName, undefined, { sensitivity: 'base' });
+    });
+    return {
+        path: '/' + exports.RS_OBSERVATION_ROOT.join('/'),
+        folderUrl: folder.webUrl,
+        documents,
+    };
+}
+async function reflectiveSupervisionForProvider(email, displayName) {
+    const docs = await listReflectiveSupervisionDocs();
+    const providerEmail = emmeEmail(email);
+    const byEmail = docs.documents.find(function (doc) {
+        return providerEmail && emmeEmail(doc.staffEmail) === providerEmail;
+    });
+    if (byEmail)
+        return byEmail;
+    let best = null;
+    let bestScore = 0;
+    docs.documents.forEach(function (doc) {
+        const score = Math.max(providerMatchScore(doc.providerName, displayName, providerEmail), providerMatchScore(doc.name, displayName, providerEmail));
+        if (score > bestScore) {
+            bestScore = score;
+            best = doc;
+        }
+    });
+    return bestScore >= 75 ? best : null;
+}
+async function saveReflectiveSupervisionDate(keyOrName, nextDate, staffEmail) {
+    const key = String(keyOrName || '').trim();
+    if (!key)
+        return { ok: false, error: 'Document is required' };
+    try {
+        const listed = await listReflectiveSupervisionDocs();
+        const match = listed.documents.find(function (doc) {
+            return doc.key === key || doc.name === key || doc.providerName === key;
+        });
+        if (!match)
+            return { ok: false, error: 'That Reflective Supervision document was not found' };
+        const rows = await readReflectiveMeta();
+        const existing = rows.find(function (row) { return row.key === match.key; });
+        if (existing) {
+            existing.nextDate = String(nextDate || '').trim();
+            if (staffEmail)
+                existing.staffEmail = emmeEmail(staffEmail) || existing.staffEmail;
+        }
+        else {
+            rows.push({
+                key: match.key,
+                nextDate: String(nextDate || '').trim(),
+                staffEmail: emmeEmail(staffEmail),
+            });
+        }
+        await writeReflectiveMeta(rows);
+        return { ok: true };
+    }
+    catch (err) {
+        const message = err instanceof Error ? err.message : 'Could not save the next date';
+        return { ok: false, error: message.slice(0, 200) };
+    }
 }

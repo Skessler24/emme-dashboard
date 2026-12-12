@@ -43,6 +43,8 @@ function latestWeek(rows: Row[]): WeekCounts | null {
 
 function StaffExpectationsOverview() {
   const [openings, setOpenings] = useState<Row[]>([]);
+  const [openingSoon, setOpeningSoon] = useState<Row[]>([]);
+  const [parExpiring, setParExpiring] = useState<Row[]>([]);
   const [mileage, setMileage] = useState<Row[]>([]);
   const [cancellations, setCancellations] = useState<Row[]>([]);
   const [compliance, setCompliance] = useState<Row[]>([]);
@@ -52,7 +54,7 @@ function StaffExpectationsOverview() {
 
   function loadLists() {
     Promise.all([
-      api<{ staff: SummaryFile[] }>('/api/scheduling/openings'),
+      api<{ staff: SummaryFile[]; openingSoon?: { spots?: Array<Record<string, string>>; parExpiring?: Array<Record<string, string>> } }>('/api/scheduling/openings'),
       api<{ mileage: Row[]; syncError?: string }>('/api/mileage'),
       api<{ cancellations: Row[] }>('/api/cancellations'),
       api<{ rows: Row[] }>('/api/documentation-compliance'),
@@ -76,6 +78,22 @@ function StaffExpectationsOverview() {
         });
       });
       setOpenings(flat);
+      setOpeningSoon(((openingData.openingSoon && openingData.openingSoon.spots) || []).map((row, index) => ({
+        id: 'soon:' + index,
+        staffName: row.staffName || '',
+        client: row.client || '',
+        opensOn: row.opensOn || '',
+        reason: row.reason || '',
+        day: row.day || '',
+        time: row.time || '',
+      })));
+      setParExpiring(((openingData.openingSoon && openingData.openingSoon.parExpiring) || []).map((row, index) => ({
+        id: 'par:' + index,
+        staffName: row.staffName || '',
+        client: row.client || '',
+        parExpires: row.parExpires || '',
+        opensOn: row.opensOn || '',
+      })));
       setMileage(mileageData.mileage || []);
       setMileageNote(mileageData.syncError || '');
       setCancellations(cancellationData.cancellations || []);
@@ -177,17 +195,45 @@ function StaffExpectationsOverview() {
       <section className="exp-panel">
       <h2 className="exp-heading exp-heading--green"><i aria-hidden="true" />Openings</h2>
       <p className="muted">Openings come straight from each provider’s schedule in the app, so they are current the moment a provider saves.</p>
-      <DataTable
-        rows={openings}
-        empty="No provider schedules yet. They appear after a provider saves a schedule."
-        columns={[
-          { key: 'employee', label: 'Staff' },
-          { key: 'date', label: 'Date' },
-          { key: 'day', label: 'Day' },
-          { key: 'time', label: 'Time' },
-          { key: 'status', label: 'Status' },
-        ]}
-      />
+      <div className="chart-pair">
+        <DataTable
+          rows={openings}
+          empty="No provider schedules yet. They appear after a provider saves a schedule."
+          columns={[
+            { key: 'employee', label: 'Staff' },
+            { key: 'date', label: 'Date' },
+            { key: 'day', label: 'Day' },
+            { key: 'time', label: 'Time' },
+            { key: 'status', label: 'Status' },
+          ]}
+        />
+        <div>
+          <h2 className="exp-heading exp-heading--pink"><i aria-hidden="true" />Spots opening in next 30 days</h2>
+          <DataTable
+            rows={openingSoon}
+            empty="No spots open from a 3rd birthday or PAR end in the next 30 days."
+            columns={[
+              { key: 'staffName', label: 'Staff' },
+              { key: 'client', label: 'Client' },
+              { key: 'opensOn', label: 'Opens on' },
+              { key: 'reason', label: 'Reason' },
+              { key: 'day', label: 'Day' },
+              { key: 'time', label: 'Time' },
+            ]}
+          />
+          <h2 className="exp-heading exp-heading--yellow"><i aria-hidden="true" />PARs expiring in next 30 days</h2>
+          <DataTable
+            rows={parExpiring}
+            empty="No PARs expire in the next 30 days."
+            columns={[
+              { key: 'staffName', label: 'Staff' },
+              { key: 'client', label: 'Client' },
+              { key: 'parExpires', label: 'PAR ends' },
+              { key: 'opensOn', label: 'Opens on' },
+            ]}
+          />
+        </div>
+      </div>
       <h2 className="exp-heading exp-heading--yellow"><i aria-hidden="true" />Weekly counts</h2>
       <p className="muted">Notes are expected to be locked within 48 hours of the session. Evaluations and reports follow the end of the week. The table below is the weekly counts. Note text stays in IntakeQ.</p>
       <div className="panel" role="note" aria-label="Evaluation and report counts">

@@ -37,8 +37,10 @@ test('the workbook built from scratch has the status drop-down on every table', 
   assert.strictEqual(wb.worksheets[0].name, 'Current Schedule');
   const rule = sheet.getCell('B2').dataValidation;
   assert.strictEqual(rule && rule.type, 'list');
-  const headers = [1, 2, 3, 4, 5].map((col) => String(sheet.getCell(1, col).value || ''));
-  assert.ok(headers[4] === 'Schedule notes');
+  const headers = [1, 2, 3, 4, 5, 6].map((col) => String(sheet.getCell(1, col).value || ''));
+  assert.strictEqual(headers[3], 'Date of birth');
+  assert.strictEqual(headers[4], 'PAR expiration');
+  assert.strictEqual(headers[5], 'Schedule notes');
 });
 
 test('schedule notes are written on the far right of the read-only copy', async () => {

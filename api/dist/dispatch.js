@@ -634,7 +634,12 @@ async function scheduling(context, req) {
             (0, http_1.json)(context, 503, { configured: false, error: 'Scheduling storage is not configured. Set AZURE_STORAGE_CONNECTION_STRING.' });
             return;
         }
-        (0, http_1.json)(context, 200, { source: 'emme-dashboard-schedules', staff: found.staff });
+        const openingSoon = await (0, schedulingService_1.upcomingSpotsFromWorkspaces)(30);
+        (0, http_1.json)(context, 200, {
+            source: 'emme-dashboard-schedules',
+            staff: found.staff,
+            openingSoon,
+        });
         return;
     }
     (0, http_1.json)(context, 404, { error: 'Not found' });
@@ -644,10 +649,46 @@ async function reflectiveSupervision(context, req) {
         await (0, reflectiveRequest_1.handleReflectiveRequest)(context, req);
         return;
     }
+    const verb = (0, http_1.methodOf)(req);
+    const parts = (0, http_1.restParts)(req);
+    if (verb === 'GET' && (parts[0] === 'me' || (0, http_1.queryOf)(req, 'view') === 'me')) {
+        const user = await (0, auth_1.requireUser)(context, req);
+        if (!user)
+            return;
+        const mine = await (0, providerSetup_1.reflectiveSupervisionForProvider)(user.email, user.name);
+        (0, http_1.json)(context, 200, { source: 'sharepoint', document: mine });
+        return;
+    }
+    if (verb === 'GET' && (parts[0] === 'documents' || (0, http_1.queryOf)(req, 'view') === 'documents')) {
+        const admin = await (0, auth_1.requireAdmin)(context, req);
+        if (!admin)
+            return;
+        const docs = await (0, providerSetup_1.listReflectiveSupervisionDocs)();
+        (0, http_1.json)(context, 200, {
+            source: 'sharepoint',
+            documents: docs.documents,
+            folderUrl: docs.folderUrl,
+            path: docs.path,
+        });
+        return;
+    }
+    if (verb === 'POST') {
+        const admin = await (0, auth_1.requireAdmin)(context, req);
+        if (!admin)
+            return;
+        const body = (0, http_1.readBody)(req);
+        if (parts[0] === 'documents' || (0, http_1.asText)(body.action, 40) === 'save-date') {
+            const result = await (0, providerSetup_1.saveReflectiveSupervisionDate)((0, http_1.asText)(body.documentKey || body.name, 240), (0, http_1.asText)(body.nextDate, 40), (0, http_1.asText)(body.staffEmail, 200));
+            (0, http_1.json)(context, result.ok ? 200 : 400, result);
+            return;
+        }
+        (0, http_1.json)(context, 404, { error: 'Not found' });
+        return;
+    }
     const admin = await (0, auth_1.requireAdmin)(context, req);
     if (!admin)
         return;
-    if ((0, http_1.methodOf)(req) !== 'GET') {
+    if (verb !== 'GET') {
         (0, http_1.json)(context, 405, { error: 'Method not allowed' });
         return;
     }

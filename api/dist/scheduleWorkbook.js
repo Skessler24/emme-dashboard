@@ -34,9 +34,7 @@ const schedulingService_1 = require("./schedulingService");
  * Updates each provider's existing schedule workbook in
  * EMME/LEADERSHIP TEAM/EMME Processes/Referral Process/Provider Schedules.
  * The sheet stays in the Sam Schedule layout: one table per weekday, with
- * appointment time, status, client name, and Date of Last Visit.
- * Date of Last Visit is the day the client turns 3, or the day their
- * Medicaid or insurance PAR ends, whichever comes first.
+ * appointment time, status, client name, Date of birth, PAR expiration, and schedule notes.
  */
 const STATUSES = [
     'Open 4x',
@@ -199,6 +197,14 @@ function visitForSlot(slot, clients) {
     const computed = lastVisitDate(clientForNotes(clients, String(slot.notes || '')));
     return computed || String(slot.lastDay || '').trim();
 }
+function dobForSlot(slot, clients) {
+    const linked = clientForNotes(clients, String(slot.notes || ''));
+    return String((linked && linked.dob) || slot.dob || '').trim();
+}
+function parForSlot(slot, clients) {
+    const linked = clientForNotes(clients, String(slot.notes || ''));
+    return String((linked && linked.parExpires) || slot.parExpires || '').trim();
+}
 function weekdayFromHeader(text) {
     const raw = String(text || '').trim();
     const lowered = raw.toLowerCase();
@@ -219,19 +225,22 @@ function isFilledSlot(slot) {
  * listCount is the number of rows in the hidden Lists sheet, or 0 to skip the status drop-down.
  */
 function addDayTable(sheet, key, headerRow, slots, clients, usedNames, listCount) {
-    const data = (slots.length ? slots : [{ time: '', status: '', notes: '', lastDay: '', scheduleNotes: '' }]).map(function (slot) {
+    const data = (slots.length ? slots : [{ time: '', status: '', notes: '', dob: '', parExpires: '', lastDay: '', scheduleNotes: '' }]).map(function (slot) {
         const fraction = timeFraction(String(slot.time || ''));
-        const visitText = visitForSlot(slot, clients);
-        const visit = parseLooseDate(visitText);
+        const dobText = dobForSlot(slot, clients);
+        const parText = parForSlot(slot, clients);
+        const dob = parseLooseDate(dobText);
+        const par = parseLooseDate(parText);
         return [
             fraction == null ? String(slot.time || '') : fraction,
             spreadsheetStatus(String(slot.status || '')),
             String(slot.notes || ''),
-            visit ? excelDateSerial(visit) : visitText,
+            dob ? excelDateSerial(dob) : dobText,
+            par ? excelDateSerial(par) : parText,
             String(slot.scheduleNotes || ''),
         ];
     });
-    sheet.getCell(headerRow, 6).value = 'Notes, Upcoming Changes';
+    sheet.getCell(headerRow, 7).value = 'Notes, Upcoming Changes';
     sheet.addTable({
         name: tableName(key, usedNames),
         ref: 'A' + headerRow,
@@ -240,7 +249,8 @@ function addDayTable(sheet, key, headerRow, slots, clients, usedNames, listCount
             { name: timeHeader(key), filterButton: true },
             { name: 'Status ', filterButton: true },
             { name: 'Notes (i.e. client names)', filterButton: true },
-            { name: 'Date of Last Visit', filterButton: true },
+            { name: 'Date of birth', filterButton: true },
+            { name: 'PAR expiration', filterButton: true },
             { name: 'Schedule notes', filterButton: true },
         ],
         rows: data,
@@ -249,9 +259,11 @@ function addDayTable(sheet, key, headerRow, slots, clients, usedNames, listCount
         const timeCell = sheet.getCell(headerRow + 1 + i, 1);
         if (typeof timeCell.value === 'number')
             timeCell.numFmt = 'h:mm AM/PM';
-        const visitCell = sheet.getCell(headerRow + 1 + i, 4);
-        if (typeof visitCell.value === 'number' && visitCell.value > 1000)
-            visitCell.numFmt = 'mm/dd/yyyy';
+        [4, 5].forEach(function (col) {
+            const dateCell = sheet.getCell(headerRow + 1 + i, col);
+            if (typeof dateCell.value === 'number' && dateCell.value > 1000)
+                dateCell.numFmt = 'mm/dd/yyyy';
+        });
     }
     const statusEnd = headerRow + data.length;
     if (listCount > 0) {
@@ -294,9 +306,10 @@ async function buildScheduleWorkbook(workspace, options) {
     sheet.getColumn(1).width = 28;
     sheet.getColumn(2).width = 26;
     sheet.getColumn(3).width = 36;
-    sheet.getColumn(4).width = 22;
-    sheet.getColumn(5).width = 36;
-    sheet.getColumn(6).width = 32;
+    sheet.getColumn(4).width = 18;
+    sheet.getColumn(5).width = 18;
+    sheet.getColumn(6).width = 36;
+    sheet.getColumn(7).width = 32;
     const usedNames = new Set();
     let row = 1;
     days.forEach(function (day) {
@@ -523,7 +536,7 @@ function dayBlocks(sheet) {
         }
         if (!block)
             continue;
-        const filled = [1, 2, 3, 4].some(function (col) { return cellPlain(row.getCell(col)) !== ''; });
+        const filled = [1, 2, 3, 4, 5, 6].some(function (col) { return cellPlain(row.getCell(col)) !== ''; });
         if (!filled) {
             block = null;
             continue;
@@ -565,16 +578,29 @@ async function readScheduleDays(bytes) {
     dayBlocks(sheet).forEach(function (block) {
         const key = dayKey(weekdayFromHeader(cellPlain(sheet.getRow(block.headerRow).getCell(1))));
         const rows = days[key] || [];
+        const header = sheet.getRow(block.headerRow);
+        const col4 = cellPlain(header.getCell(4)).toLowerCase();
+        const col5 = cellPlain(header.getCell(5)).toLowerCase();
+        const splitDates = /date of birth/.test(col4) || /par/.test(col5);
         block.rows.forEach(function (index) {
             const row = sheet.getRow(index);
             const entry = {
                 time: formatExcelTime(row.getCell(1).value),
                 status: cellPlain(row.getCell(2)),
                 notes: cellPlain(row.getCell(3)),
-                lastDay: cellDateText(row.getCell(4)),
-                scheduleNotes: cellPlain(row.getCell(5)),
+                lastDay: '',
+                scheduleNotes: '',
             };
-            if (entry.time || entry.status || entry.notes || entry.scheduleNotes)
+            if (splitDates) {
+                entry.dob = cellDateText(row.getCell(4));
+                entry.parExpires = cellDateText(row.getCell(5));
+                entry.scheduleNotes = cellPlain(row.getCell(6));
+            }
+            else {
+                entry.lastDay = cellDateText(row.getCell(4));
+                entry.scheduleNotes = cellPlain(row.getCell(5));
+            }
+            if (entry.time || entry.status || entry.notes || entry.scheduleNotes || entry.dob || entry.parExpires || entry.lastDay)
                 rows.push(entry);
         });
         days[key] = rows;
@@ -596,7 +622,8 @@ function rowKey(row) {
     return [normTime(row.time), canonicalStatus(row.status), String(row.notes || '').trim().toLowerCase()].join('|');
 }
 function rowFingerprint(row) {
-    return rowKey(row) + '|' + normDate(row.lastDay) + '|' + String(row.scheduleNotes || '').trim().toLowerCase();
+    const dates = [normDate(row.dob || ''), normDate(row.parExpires || ''), normDate(row.lastDay)].join('|');
+    return rowKey(row) + '|' + dates + '|' + String(row.scheduleNotes || '').trim().toLowerCase();
 }
 function fingerprintDays(days) {
     const out = {};
@@ -620,6 +647,8 @@ function exportedDays(workspace) {
                 status: String(slot.status || ''),
                 notes: String(slot.notes || ''),
                 lastDay: visitForSlot(slot, workspace.clients),
+                dob: dobForSlot(slot, workspace.clients),
+                parExpires: parForSlot(slot, workspace.clients),
                 scheduleNotes: String(slot.scheduleNotes || ''),
             };
         });
@@ -712,11 +741,17 @@ function applyDaysToWorkspace(workspace, days, makeId) {
                 : (DASHBOARD_STATUS[canonicalStatus(row.status)] || String(row.status || '').trim());
             next.notes = row.notes;
             next.scheduleNotes = row.scheduleNotes || '';
-            const computed = prev ? visitForSlot(prev, workspace.clients) : '';
-            if (normDate(row.lastDay) === normDate(computed))
-                next.lastDay = prev ? prev.lastDay : '';
-            else
-                next.lastDay = row.lastDay;
+            if (row.dob || row.parExpires) {
+                next.dob = row.dob || '';
+                next.parExpires = row.parExpires || '';
+            }
+            else {
+                const computed = prev ? visitForSlot(prev, workspace.clients) : '';
+                if (normDate(row.lastDay) === normDate(computed))
+                    next.lastDay = prev ? prev.lastDay : '';
+                else
+                    next.lastDay = row.lastDay;
+            }
             return next;
         });
         day.slots = rows.concat(existing.filter(function (slot) { return !isFilledSlot(slot); }));
@@ -727,17 +762,17 @@ function applyDaysToWorkspace(workspace, days, makeId) {
 function rowHasOtherContent(row) {
     let found = false;
     row.eachCell({ includeEmpty: false }, function (cell, col) {
-        if (col > 5 && cellPlain(cell) !== '')
+        if (col > 6 && cellPlain(cell) !== '')
             found = true;
     });
-    return found || [1, 2, 3, 4, 5].some(function (col) { return cellPlain(row.getCell(col)) !== ''; });
+    return found || [1, 2, 3, 4, 5, 6].some(function (col) { return cellPlain(row.getCell(col)) !== ''; });
 }
 function lastUsedRow(sheet) {
     let last = 0;
     const max = sheet.rowCount || 0;
     for (let index = 1; index <= max; index++) {
         const row = sheet.getRow(index);
-        if ([1, 2, 3, 4, 5, 6].some(function (col) { return cellPlain(row.getCell(col)) !== ''; }))
+        if ([1, 2, 3, 4, 5, 6, 7].some(function (col) { return cellPlain(row.getCell(col)) !== ''; }))
             last = index;
     }
     return last;
@@ -789,6 +824,13 @@ async function applyScheduleWorkbook(bytes, workspace) {
             block.rows.push(insertAt);
             added[b] += 1;
         }
+        const header = sheet.getRow(block.headerRow);
+        if (!/date of birth/i.test(cellPlain(header.getCell(4))))
+            header.getCell(4).value = 'Date of birth';
+        if (!/par/i.test(cellPlain(header.getCell(5))))
+            header.getCell(5).value = 'PAR expiration';
+        if (!/schedule notes/i.test(cellPlain(header.getCell(6))))
+            header.getCell(6).value = 'Schedule notes';
         slots.forEach(function (slot, index) {
             const row = sheet.getRow(block.rows[index]);
             const fraction = timeFraction(String(slot.time || ''));
@@ -797,8 +839,9 @@ async function applyScheduleWorkbook(bytes, workspace) {
                 row.getCell(1).numFmt = 'h:mm AM/PM';
             row.getCell(2).value = spreadsheetStatus(String(slot.status || ''));
             row.getCell(3).value = String(slot.notes || '');
-            writeVisitCell(row.getCell(4), visitForSlot(slot, workspace.clients));
-            row.getCell(5).value = String(slot.scheduleNotes || '');
+            writeVisitCell(row.getCell(4), dobForSlot(slot, workspace.clients));
+            writeVisitCell(row.getCell(5), parForSlot(slot, workspace.clients));
+            row.getCell(6).value = String(slot.scheduleNotes || '');
         });
         for (let index = slots.length; index < block.rows.length; index++) {
             const row = sheet.getRow(block.rows[index]);
@@ -807,6 +850,7 @@ async function applyScheduleWorkbook(bytes, workspace) {
             row.getCell(3).value = null;
             row.getCell(4).value = null;
             row.getCell(5).value = null;
+            row.getCell(6).value = null;
         }
         // Rows the dashboard no longer has are removed from the sheet, as long as nothing else sits on that row.
         while (block.rows.length > want) {
@@ -947,7 +991,7 @@ function templateWorkspace() {
                         name,
                         color: 'blue',
                         slots: TEMPLATE_HOURS.map(function (time) {
-                            return { id: 'slot_' + name.toLowerCase() + '_' + time.replace(/\W/g, ''), time, status: time === '12:00 PM' ? 'Lunch/Paperwork' : 'Open 4x', notes: '', lastDay: '' };
+                            return { id: 'slot_' + name.toLowerCase() + '_' + time.replace(/\W/g, ''), time, status: time === '12:00 PM' ? 'Lunch/Paperwork' : 'Open 4x', notes: '', dob: '', parExpires: '', lastDay: '' };
                         }),
                     };
                 }),

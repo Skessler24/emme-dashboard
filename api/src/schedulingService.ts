@@ -354,3 +354,127 @@ export async function availabilityForWindow(windowDays: number): Promise<{
   staff.sort(function (a, b) { return a.staffName.localeCompare(b.staffName); });
   return { configured: true, asOf, windowDays, generatedAt, timeZone: TIME_ZONE, staff };
 }
+
+type SpotClient = { name?: string; dob?: string; parExpires?: string };
+type SpotWorkspace = {
+  ownerEmail?: string;
+  updatedAt?: string;
+  boards?: Board[];
+  clients?: SpotClient[];
+};
+
+function parseLooseDate(value: string): Date | null {
+  const text = String(value || '').trim();
+  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])));
+  const us = text.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/);
+  if (!us) return null;
+  let year = Number(us[3]);
+  if (year < 100) year += 2000;
+  const month = Number(us[1]);
+  const day = Number(us[2]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return new Date(Date.UTC(year, month - 1, day));
+}
+
+function formatLooseDate(value: Date | null): string {
+  if (!value || Number.isNaN(value.getTime())) return '';
+  const month = String(value.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(value.getUTCDate()).padStart(2, '0');
+  return month + '/' + day + '/' + value.getUTCFullYear();
+}
+
+function turnsThree(dob: string): Date | null {
+  const date = parseLooseDate(dob);
+  if (!date) return null;
+  date.setUTCFullYear(date.getUTCFullYear() + 3);
+  return date;
+}
+
+function isoFromDate(value: Date): string {
+  return value.toISOString().slice(0, 10);
+}
+
+export type OpeningSoonRow = {
+  staffName: string;
+  staffEmail: string;
+  client: string;
+  day: string;
+  time: string;
+  reason: 'Third birthday' | 'PAR expiration' | 'Third birthday or PAR';
+  opensOn: string;
+  thirdBirthday: string;
+  parExpires: string;
+};
+
+/**
+ * Clients whose third birthday or PAR end falls in the next N days.
+ * Those dates free the linked schedule slot for referrals.
+ */
+export async function upcomingSpotsFromWorkspaces(windowDays = 30): Promise<{
+  asOf: string;
+  windowDays: number;
+  spots: OpeningSoonRow[];
+  parExpiring: OpeningSoonRow[];
+}> {
+  const loaded = await loadStaffWorkspaces();
+  const asOf = denverToday();
+  const end = addDays(asOf, Math.max(1, windowDays));
+  const spots: OpeningSoonRow[] = [];
+  if (!loaded.configured) return { asOf, windowDays, spots: [], parExpiring: [] };
+
+  for (let i = 0; i < loaded.workspaces.length; i++) {
+    const row = loaded.workspaces[i] as { email: string; workspace: SpotWorkspace };
+    const staffEmail = row.email;
+    const staffName = graphIsConfigured() ? await getUserDisplayName(staffEmail) : staffEmail;
+    const board = currentBoard(row.workspace.boards);
+    const clients = row.workspace.clients || [];
+    clients.forEach(function (client) {
+      const name = String(client.name || '').trim();
+      if (!name) return;
+      const third = turnsThree(String(client.dob || ''));
+      const par = parseLooseDate(String(client.parExpires || ''));
+      const candidates: Array<{ date: Date; reason: OpeningSoonRow['reason'] }> = [];
+      if (third) candidates.push({ date: third, reason: 'Third birthday' });
+      if (par) candidates.push({ date: par, reason: 'PAR expiration' });
+      if (!candidates.length) return;
+      candidates.sort(function (a, b) { return a.date.getTime() - b.date.getTime(); });
+      const chosen = candidates[0];
+      const opensIso = isoFromDate(chosen.date);
+      if (opensIso < asOf || opensIso > end) return;
+      let reason: OpeningSoonRow['reason'] = chosen.reason;
+      if (third && par && isoFromDate(third) === isoFromDate(par)) reason = 'Third birthday or PAR';
+      let day = '';
+      let time = '';
+      ((board && board.days) || []).forEach(function (boardDay) {
+        ((boardDay.slots) || []).forEach(function (slot) {
+          if (day) return;
+          const notes = String(slot.notes || '').toLowerCase();
+          if (notes && notes.indexOf(name.toLowerCase()) !== -1) {
+            day = String(boardDay.name || '');
+            time = String(slot.time || '');
+          }
+        });
+      });
+      spots.push({
+        staffName,
+        staffEmail,
+        client: name,
+        day,
+        time,
+        reason,
+        opensOn: formatLooseDate(chosen.date),
+        thirdBirthday: formatLooseDate(third),
+        parExpires: formatLooseDate(par),
+      });
+    });
+  }
+
+  spots.sort(function (a, b) {
+    return a.opensOn.localeCompare(b.opensOn) || a.staffName.localeCompare(b.staffName);
+  });
+  const parExpiring = spots.filter(function (row) {
+    return row.reason === 'PAR expiration' || row.reason === 'Third birthday or PAR';
+  });
+  return { asOf, windowDays, spots, parExpiring };
+}

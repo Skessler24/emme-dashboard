@@ -5,10 +5,16 @@ import { asText, FnContext, HttpRequest, json, methodOf, queryOf, readBody, rest
 import { addAlert, addMessage, endAlert, listAlerts, listMessages, markSeen, replyToMessage, unreadCount } from './conversationStore';
 import { expectationsAction, expectationsError, expectationsView } from './expectationsApi';
 import { confirmMileageRow, syncAllMileageLogs } from './mileageWorkbook';
-import { listObservationProcess, searchProviderLibraries } from './providerSetup';
+import {
+  listObservationProcess,
+  listReflectiveSupervisionDocs,
+  reflectiveSupervisionForProvider,
+  saveReflectiveSupervisionDate,
+  searchProviderLibraries,
+} from './providerSetup';
 import { handleReflectiveRequest } from './reflectiveRequest';
 import { handleReferrals } from './referralsService';
-import { availabilityForWindow, openingsFromDashboard } from './schedulingService';
+import { availabilityForWindow, openingsFromDashboard, upcomingSpotsFromWorkspaces } from './schedulingService';
 import { createScheduleFromTemplate } from './scheduleWorkbook';
 import { checkSetup, createMissingLists } from './siteSetup';
 import {
@@ -617,7 +623,12 @@ async function scheduling(context: FnContext, req: HttpRequest): Promise<void> {
       json(context, 503, { configured: false, error: 'Scheduling storage is not configured. Set AZURE_STORAGE_CONNECTION_STRING.' });
       return;
     }
-    json(context, 200, { source: 'emme-dashboard-schedules', staff: found.staff });
+    const openingSoon = await upcomingSpotsFromWorkspaces(30);
+    json(context, 200, {
+      source: 'emme-dashboard-schedules',
+      staff: found.staff,
+      openingSoon,
+    });
     return;
   }
   json(context, 404, { error: 'Not found' });
@@ -628,9 +639,46 @@ async function reflectiveSupervision(context: FnContext, req: HttpRequest): Prom
     await handleReflectiveRequest(context, req);
     return;
   }
+  const verb = methodOf(req);
+  const parts = restParts(req);
+  if (verb === 'GET' && (parts[0] === 'me' || queryOf(req, 'view') === 'me')) {
+    const user = await requireUser(context, req);
+    if (!user) return;
+    const mine = await reflectiveSupervisionForProvider(user.email, user.name);
+    json(context, 200, { source: 'sharepoint', document: mine });
+    return;
+  }
+  if (verb === 'GET' && (parts[0] === 'documents' || queryOf(req, 'view') === 'documents')) {
+    const admin = await requireAdmin(context, req);
+    if (!admin) return;
+    const docs = await listReflectiveSupervisionDocs();
+    json(context, 200, {
+      source: 'sharepoint',
+      documents: docs.documents,
+      folderUrl: docs.folderUrl,
+      path: docs.path,
+    });
+    return;
+  }
+  if (verb === 'POST') {
+    const admin = await requireAdmin(context, req);
+    if (!admin) return;
+    const body = readBody(req);
+    if (parts[0] === 'documents' || asText(body.action, 40) === 'save-date') {
+      const result = await saveReflectiveSupervisionDate(
+        asText(body.documentKey || body.name, 240),
+        asText(body.nextDate, 40),
+        asText(body.staffEmail, 200),
+      );
+      json(context, result.ok ? 200 : 400, result);
+      return;
+    }
+    json(context, 404, { error: 'Not found' });
+    return;
+  }
   const admin = await requireAdmin(context, req);
   if (!admin) return;
-  if (methodOf(req) !== 'GET') {
+  if (verb !== 'GET') {
     json(context, 405, { error: 'Method not allowed' });
     return;
   }

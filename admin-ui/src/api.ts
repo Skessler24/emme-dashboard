@@ -26,6 +26,12 @@ export async function api<T>(path: string, options?: { method?: string; body?: u
   return data as T;
 }
 
-export type Me = { isAdmin: boolean; email?: string; name?: string; error?: string };
+export type Me = {
+  isAdmin: boolean;
+  email?: string;
+  name?: string;
+  error?: string;
+  canApproveMileageZone?: boolean;
+};
 
 export type Row = Record<string, unknown> & { id?: string };
