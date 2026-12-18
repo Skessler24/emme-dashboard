@@ -833,10 +833,11 @@ export async function applyScheduleWorkbook(bytes: Uint8Array, workspace: Worksp
       block.rows.push(insertAt);
       added[b] += 1;
     }
+    // Older workbooks keep their own layout (Date of Last Visit, Schedule notes). Renaming their headers or
+    // writing into column 6 would break the Excel table and overwrite "Notes, Upcoming Changes".
     const header = sheet.getRow(block.headerRow);
-    if (!/date of birth/i.test(cellPlain(header.getCell(4)))) header.getCell(4).value = 'Date of birth';
-    if (!/par/i.test(cellPlain(header.getCell(5)))) header.getCell(5).value = 'PAR expiration';
-    if (!/schedule notes/i.test(cellPlain(header.getCell(6)))) header.getCell(6).value = 'Schedule notes';
+    const splitDates = /date of birth/i.test(cellPlain(header.getCell(4))) || /par/i.test(cellPlain(header.getCell(5)));
+    const lastCol = splitDates ? 6 : 5;
     slots.forEach(function (slot, index) {
       const row = sheet.getRow(block.rows[index]);
       const fraction = timeFraction(String(slot.time || ''));
@@ -844,18 +845,17 @@ export async function applyScheduleWorkbook(bytes: Uint8Array, workspace: Worksp
       if (typeof row.getCell(1).value === 'number') row.getCell(1).numFmt = 'h:mm AM/PM';
       row.getCell(2).value = spreadsheetStatus(String(slot.status || ''));
       row.getCell(3).value = String(slot.notes || '');
-      writeVisitCell(row.getCell(4), dobForSlot(slot, workspace.clients));
-      writeVisitCell(row.getCell(5), parForSlot(slot, workspace.clients));
-      row.getCell(6).value = String(slot.scheduleNotes || '');
+      if (splitDates) {
+        writeVisitCell(row.getCell(4), dobForSlot(slot, workspace.clients));
+        writeVisitCell(row.getCell(5), parForSlot(slot, workspace.clients));
+      } else {
+        writeVisitCell(row.getCell(4), visitForSlot(slot, workspace.clients));
+      }
+      row.getCell(lastCol).value = String(slot.scheduleNotes || '');
     });
     for (let index = slots.length; index < block.rows.length; index++) {
       const row = sheet.getRow(block.rows[index]);
-      row.getCell(1).value = null;
-      row.getCell(2).value = null;
-      row.getCell(3).value = null;
-      row.getCell(4).value = null;
-      row.getCell(5).value = null;
-      row.getCell(6).value = null;
+      for (let col = 1; col <= lastCol; col++) row.getCell(col).value = null;
     }
     // Rows the dashboard no longer has are removed from the sheet, as long as nothing else sits on that row.
     while (block.rows.length > want) {

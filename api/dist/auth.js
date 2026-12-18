@@ -9,13 +9,16 @@ exports.requireUser = requireUser;
 exports.requireAdmin = requireAdmin;
 const crypto_1 = require("crypto");
 const config_1 = require("./config");
+const graphClient_1 = require("./graphClient");
 const http_1 = require("./http");
-const ADMIN_EMAILS = [
+/** Always admins, even if the Azure setting or the Entra group lookup is missing. */
+const BUILT_IN_ADMIN_EMAILS = [
     'skessler@emmeco.org',
     'jenriat@emmeco.org',
     'jriat@emmeco.org',
     'skeppler@emmeco.org',
 ];
+const adminCache = new Map();
 /** Anyone with a Microsoft work or school account can sign in to the site, so the API only trusts Emme staff addresses. */
 function emailAllowed(email) {
     const domain = String(email || '').trim().toLowerCase().split('@')[1] || '';
@@ -89,9 +92,26 @@ async function resolveIsAdmin(email) {
     if (!email)
         return { isAdmin: false, check: 'signed-out' };
     const key = email.trim().toLowerCase();
-    if (ADMIN_EMAILS.indexOf(key) !== -1)
+    // 1. Built-in list, then the EMME_ADMIN_EMAILS app setting in Azure.
+    if (BUILT_IN_ADMIN_EMAILS.indexOf(key) !== -1 || (0, config_1.getConfig)().adminEmails.indexOf(key) !== -1) {
         return { isAdmin: true, check: 'allowlist' };
-    return { isAdmin: false, check: 'not-admin' };
+    }
+    // 2. Membership in the Entra "Emme Admin" group (or EMME_ADMIN_GROUP_ID), checked through Microsoft Graph.
+    if (!(0, config_1.graphConfigured)())
+        return { isAdmin: false, check: 'not-configured' };
+    const cached = adminCache.get(key);
+    if (cached && cached.expires > Date.now()) {
+        return { isAdmin: cached.value, check: 'cache' };
+    }
+    try {
+        const isAdmin = await (0, graphClient_1.userIsAdmin)(key);
+        adminCache.set(key, { value: isAdmin, expires: Date.now() + 5 * 60 * 1000 });
+        return { isAdmin, check: 'graph' };
+    }
+    catch (err) {
+        const message = err instanceof graphClient_1.GraphError ? err.message : 'Admin group lookup failed';
+        return { isAdmin: false, check: message };
+    }
 }
 async function requireUser(context, req) {
     const principal = readPrincipal(req);
