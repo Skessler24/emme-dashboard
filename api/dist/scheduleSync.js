@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.pullSchedule = pullSchedule;
+exports.pushDashboardCopy = pushDashboardCopy;
 exports.pushSchedule = pushSchedule;
 exports.importInitialSchedule = importInitialSchedule;
 exports.readProviderWorkbook = readProviderWorkbook;
@@ -11,7 +12,6 @@ exports.needsPush = needsPush;
 const crypto_1 = __importDefault(require("crypto"));
 const graphClient_1 = require("./graphClient");
 const scheduleWorkbook_1 = require("./scheduleWorkbook");
-const providerSetup_1 = require("./providerSetup");
 /**
  * Two-way sync between a provider's dashboard schedule and their SharePoint workbook.
  *
@@ -136,16 +136,17 @@ async function pullSchedule(workspace, email, meta) {
     }
 }
 /**
- * Replaces the provider's read-only "<Name> - Dashboard Copy.xlsx" in Provider Schedules with the schedule
- * as it is on the dashboard now. A dashboard with nothing in it writes nothing.
+ * Replaces the provider's read-only "<Name> - Dashboard Copy.xlsx" in their own folder in Provider Schedules
+ * with the schedule as it is on the dashboard now. A dashboard with nothing in it writes nothing.
  */
 async function pushDashboardCopy(workspace, email, meta) {
     try {
         const desired = (0, scheduleWorkbook_1.exportedDays)(workspace);
         if (!hasRows(desired))
             return { ok: true, unchanged: true, meta };
-        const fileName = (0, scheduleWorkbook_1.dashboardCopyName)(await (0, graphClient_1.getUserDisplayName)(email), email);
-        const segments = providerSetup_1.SCHEDULE_ROOT.concat([fileName]);
+        const displayName = await (0, graphClient_1.getUserDisplayName)(email);
+        const fileName = (0, scheduleWorkbook_1.dashboardCopyName)(displayName, email);
+        const segments = (await (0, scheduleWorkbook_1.dashboardCopyFolder)(email, displayName)).concat([fileName]);
         const path = '/' + segments.join('/');
         const fingerprint = (0, scheduleWorkbook_1.fingerprintDays)(desired);
         const info = await (0, scheduleWorkbook_1.scheduleItemInfo)(segments);

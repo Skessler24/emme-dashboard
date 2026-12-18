@@ -168,10 +168,14 @@ function workbookName(files, kind) {
     const books = files.filter(function (file) {
         return !file.isFolder && /\.xlsx$/i.test(file.name) && file.name.indexOf('~$') !== 0;
     });
-    const preferred = books.find(function (file) {
+    // A read-only "- Dashboard Copy.xlsx" is only used when the folder has no other workbook,
+    // so Import from folder can still restore the schedule from it.
+    const own = kind === 'schedule' ? books.filter(function (file) { return !/-\s*dashboard copy\.xlsx$/i.test(file.name); }) : books;
+    const pool = own.length ? own : books;
+    const preferred = pool.find(function (file) {
         return kind === 'mileage' ? /mileage/i.test(file.name) : /schedule/i.test(file.name);
     });
-    return (preferred || books[0] || { name: '' }).name;
+    return (preferred || pool[0] || { name: '' }).name;
 }
 async function findExistingProviderFile(root, email, displayName, kind) {
     const providerEmail = emmeEmail(email);
@@ -208,7 +212,10 @@ async function findExistingProviderFile(root, email, displayName, kind) {
         const segments = fileName ? root.concat([bestFolder, fileName]) : root.concat([bestFolder]);
         return { folder: bestFolder, fileName, path: '/' + segments.join('/'), matchedBy };
     }
-    const rootBooks = entries.filter(function (item) { return !item.isFolder && /\.xlsx$/i.test(item.name) && item.name.indexOf('~$') !== 0; });
+    const rootBooks = entries.filter(function (item) {
+        return !item.isFolder && /\.xlsx$/i.test(item.name) && item.name.indexOf('~$') !== 0 &&
+            !(kind === 'schedule' && /-\s*dashboard copy\.xlsx$/i.test(item.name));
+    });
     let bestFile = '';
     let fileScore = 0;
     let tied = false;

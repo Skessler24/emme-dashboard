@@ -12,6 +12,7 @@ const providerSetup_1 = require("./providerSetup");
 const reflectiveRequest_1 = require("./reflectiveRequest");
 const referralsService_1 = require("./referralsService");
 const schedulingService_1 = require("./schedulingService");
+const scheduleSync_1 = require("./scheduleSync");
 const scheduleWorkbook_1 = require("./scheduleWorkbook");
 const siteSetup_1 = require("./siteSetup");
 const sharepointService_1 = require("./sharepointService");
@@ -640,6 +641,31 @@ async function scheduling(context, req) {
             staff: found.staff,
             openingSoon,
         });
+        return;
+    }
+    if (action === 'refresh-copies') {
+        // Rewrites every provider's read-only Dashboard Copy in their own Provider Schedules folder.
+        // Run nightly by GitHub Actions with the automation key; a signed-in admin may run it too.
+        const admin = await (0, auth_1.requireAdmin)(context, req);
+        if (!admin)
+            return;
+        const loaded = await (0, schedulingService_1.loadStaffWorkspaces)();
+        if (!loaded.configured) {
+            (0, http_1.json)(context, 503, { configured: false, error: 'Scheduling storage is not configured. Set AZURE_STORAGE_CONNECTION_STRING.' });
+            return;
+        }
+        const results = [];
+        for (let i = 0; i < loaded.workspaces.length; i++) {
+            const row = loaded.workspaces[i];
+            if (!(0, schedulingService_1.hasScheduleData)(row.workspace)) {
+                results.push({ email: row.email, ok: true, skipped: true });
+                continue;
+            }
+            const pushed = await (0, scheduleSync_1.pushDashboardCopy)(row.workspace, row.email, {});
+            results.push({ email: row.email, ok: pushed.ok, path: pushed.path, error: pushed.error });
+        }
+        const failed = results.filter(function (item) { return !item.ok; }).length;
+        (0, http_1.json)(context, 200, { written: results.filter(function (item) { return item.ok && !item.skipped; }).length, failed, results });
         return;
     }
     (0, http_1.json)(context, 404, { error: 'Not found' });

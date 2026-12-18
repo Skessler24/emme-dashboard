@@ -258,7 +258,21 @@
     var notes = restParts.filter(Boolean).join(' ').replace(/\s{2,}/g, ' ').trim();
     var status = facet.status;
     if (!status && notes) status = 'Full';
-    return { time: time || '', status: status || '', notes: notes, lastDay: facet.date || '', scheduleNotes: scheduleNotes || '' };
+    var slot = { time: time || '', status: status || '', notes: notes, lastDay: facet.date || '', scheduleNotes: scheduleNotes || '' };
+    if (facet.dob) slot.dob = facet.dob;
+    if (facet.parExpires) slot.parExpires = facet.parExpires;
+    return slot;
+  }
+
+  /** What a column heading names, so its cells are read as that field: dob, parExpires, lastDay or scheduleNotes. */
+  function headerRole(text) {
+    var t = String(text || '').toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!t) return '';
+    if (/^(date of birth|dob|birth ?date|birthday)$/.test(t)) return 'dob';
+    if (/^par( or medicaid)?( expiration| expires| end| end date| exp)?( date)?$/.test(t)) return 'parExpires';
+    if (/^schedule notes?$/.test(t)) return 'scheduleNotes';
+    if (/^(date of )?last visit$/.test(t)) return 'lastDay';
+    return '';
   }
 
   /**
@@ -270,6 +284,8 @@
     var grid = null;
     var slots = 0;
     var scheduleNoteCol = -1;
+    // Columns named by a heading row ("Date of birth", "PAR expiration", "Schedule notes", "Date of Last Visit").
+    var colRole = {};
 
     (rows || []).forEach(function (row) {
       var cells = [];
@@ -282,6 +298,20 @@
       var dayOnly = cells.filter(function (c) { return c.f.dayOnly; });
       var anyTime = cells.some(function (c) { return c.f.time || c.whole; });
       var anyStatus = cells.some(function (c) { return c.f.status; });
+
+      if (!anyTime) {
+        var roles = {};
+        var named = 0;
+        cells.forEach(function (c) {
+          var role = headerRole(c.text);
+          if (role) { roles[c.col] = role; named++; }
+        });
+        if (named) {
+          colRole = roles;
+          scheduleNoteCol = -1;
+          Object.keys(roles).forEach(function (col) { if (roles[col] === 'scheduleNotes') scheduleNoteCol = Number(col); });
+        }
+      }
 
       if (dayOnly.length >= 2) {
         grid = {};
@@ -339,19 +369,22 @@
       var status = '';
       var date = '';
       var scheduleNotes = '';
+      var dob = '';
+      var parExpires = '';
       var rest = [];
       cells.forEach(function (c) {
-        if (c.col === scheduleNoteCol) {
-          scheduleNotes = c.text;
-          return;
-        }
+        var role = colRole[c.col] || (c.col === scheduleNoteCol ? 'scheduleNotes' : '');
+        if (role === 'scheduleNotes') { scheduleNotes = c.text; return; }
+        if (role === 'dob') { dob = c.f.date || c.text; return; }
+        if (role === 'parExpires') { parExpires = c.f.date || c.text; return; }
+        if (role === 'lastDay') { date = c.f.date || c.text; return; }
         if (!time) time = c.whole || c.f.time || '';
         if (!status && c.f.status) status = c.f.status;
         if (!date && c.f.date) date = c.f.date;
       });
       var timeTaken = false;
       cells.forEach(function (c) {
-        if (c.col === scheduleNoteCol) return;
+        if (c.col === scheduleNoteCol || colRole[c.col]) return;
         var isTime = !timeTaken && time && (c.whole === time || c.f.time === time);
         if (isTime) timeTaken = true;
         if (c.whole && c.whole === time && isTime) return;
@@ -361,7 +394,7 @@
       if (rest.length && rest.every(isHeaderRest)) rest = [];
       // Without a time, a line must be short ("Full - Jamie P"). A sentence that mentions "closed" is not a slot.
       if (!time && rest.join(' ').split(/\s+/).filter(Boolean).length > 3) return;
-      addSlot(days, day, finishSlot({ status: status, date: date }, time, rest, scheduleNotes));
+      addSlot(days, day, finishSlot({ status: status, date: date, dob: dob, parExpires: parExpires }, time, rest, scheduleNotes));
       slots++;
     });
 

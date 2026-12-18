@@ -275,7 +275,35 @@ function addDayTable(
 
 const READ_ONLY_NOTE = 'READ-ONLY COPY of the dashboard schedule. It is replaced every time the provider saves, so changes made here are lost. Edit the schedule in the Emme dashboard.';
 
-/** The file name of a provider's read-only copy in Provider Schedules, e.g. "Kelly Example - Dashboard Copy.xlsx". */
+/** True for the read-only copies this dashboard writes, which are never a provider's own workbook. */
+export function isDashboardCopy(fileName: string): boolean {
+  return /-\s*dashboard copy\.xlsx$/i.test(String(fileName || ''));
+}
+
+/** A folder name for a provider who has no folder in Provider Schedules yet, e.g. "Kelly Example". */
+export function providerFolderName(displayName: string, email: string): string {
+  return dashboardCopyName(displayName, email).replace(/ - Dashboard Copy\.xlsx$/, '');
+}
+
+/**
+ * Where a provider's read-only copy goes: their own folder in Provider Schedules (found by the
+ * emme-provider.json marker or their name), or a new folder named after them if they have none.
+ */
+const copyFolderCache = new Map<string, { value: string[]; expires: number }>();
+
+export async function dashboardCopyFolder(email: string, displayName: string): Promise<string[]> {
+  const key = String(email || '').trim().toLowerCase();
+  const cached = copyFolderCache.get(key);
+  if (cached && cached.expires > Date.now()) return cached.value.slice();
+  const found = await findExistingProviderFile(SCHEDULE_ROOT, email, displayName, 'schedule');
+  const value = found && found.folder
+    ? SCHEDULE_ROOT.concat([found.folder])
+    : SCHEDULE_ROOT.concat([providerFolderName(displayName, email)]);
+  copyFolderCache.set(key, { value, expires: Date.now() + 10 * 60 * 1000 });
+  return value.slice();
+}
+
+/** The file name of a provider's read-only copy, e.g. "Kelly Example - Dashboard Copy.xlsx". */
 export function dashboardCopyName(displayName: string, email: string): string {
   const base = (String(displayName || '').trim() || String(email || '').split('@')[0] || 'Provider')
     .replace(/[\\/:*?"<>|#%~&{}]/g, '')
@@ -459,7 +487,7 @@ function chooseScheduleFile(files: Array<{ name: string; lastModified: string; i
     return {
       name: file.name,
       modified: file.lastModified,
-      score: scoreName(file.name, staffName, email) + (/schedule/i.test(file.name) ? 15 : 0),
+      score: scoreName(file.name, staffName, email) + (/schedule/i.test(file.name) ? 15 : 0) - (isDashboardCopy(file.name) ? 100 : 0),
     };
   });
   ranked.sort(function (a, b) { return b.score - a.score || b.modified.localeCompare(a.modified); });
@@ -1012,7 +1040,7 @@ export type TemplateResult = { ok: boolean; created: boolean; seeded?: boolean; 
  * The "Create schedule from template" button.
  *  - A provider with no schedule on the dashboard gets the standard one (Monday to Friday, 7 AM to 5 PM).
  *    A schedule that already has anything in it is never replaced.
- *  - Their read-only "<Name> - Dashboard Copy.xlsx" is added to Provider Schedules if it is not there yet.
+ *  - Their read-only "<Name> - Dashboard Copy.xlsx" is added to their own folder in Provider Schedules if it is not there yet.
  *    That file is rewritten by every save from then on. Existing SharePoint files are never touched.
  */
 export async function createScheduleFromTemplate(email: string, displayName: string): Promise<TemplateResult> {
@@ -1035,7 +1063,7 @@ export async function createScheduleFromTemplate(email: string, displayName: str
     return { ok: true, created: false, seeded, message: 'SharePoint is not connected, so no copy file was made.' + seedNote };
   }
   const fileName = dashboardCopyName(name, staffEmail);
-  const segments = SCHEDULE_ROOT.concat([fileName]);
+  const segments = (await dashboardCopyFolder(staffEmail, name)).concat([fileName]);
   if (await scheduleItemInfo(segments)) {
     return { ok: true, created: false, seeded, fileName, path: '/' + segments.join('/'), message: fileName + ' is already there. It refreshes every time the provider saves.' + seedNote };
   }
@@ -1048,7 +1076,7 @@ export async function createScheduleFromTemplate(email: string, displayName: str
     }
     throw err;
   }
-  return { ok: true, created: true, seeded, fileName, path: '/' + segments.join('/'), message: 'Created ' + fileName + ' in Provider Schedules (read-only, refreshed on every save).' + seedNote };
+  return { ok: true, created: true, seeded, fileName, path: '/' + segments.join('/'), message: 'Created ' + fileName + ' in ' + segments.slice(SCHEDULE_ROOT.length - 1, -1).join('/') + ' (read-only, refreshed on every save).' + seedNote };
 }
 export async function syncScheduleWorkbook(workspace: Workspace, email: string): Promise<{ ok: boolean; path?: string; skipped?: boolean; error?: string }> {
   try {
