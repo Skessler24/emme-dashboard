@@ -26,7 +26,7 @@ exports.LIST_SCHEMAS = [
 exports.FOLDER_CHECKS = [
     { label: 'Provider Schedules', path: providerSetup_1.SCHEDULE_ROOT, usedFor: 'Schedule & Caseload sync' },
     { label: 'Mileage', path: providerSetup_1.MILEAGE_ROOT, usedFor: 'Mileage logs and the nightly sync' },
-    { label: 'RS_Observation Process', path: providerSetup_1.RS_OBSERVATION_ROOT, usedFor: 'Reflective Supervision tile' },
+    { label: 'RS_Observation Process / RS Providers', path: providerSetup_1.RS_OBSERVATION_ROOT.concat(['RS Providers']), usedFor: 'Reflective Supervision provider tiles' },
     { label: 'Employees', path: ['Employees'], usedFor: 'Onboarding documents' },
 ];
 function encodePath(segments) {

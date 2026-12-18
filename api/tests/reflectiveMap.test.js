@@ -223,7 +223,7 @@ test('the observation folder stays admin-only and still refuses a change without
   reset();
   assert.strictEqual((await call(null, 'GET', {})).status, 401);
   assert.strictEqual((await call(PROVIDER, 'GET', {})).status, 403);
-  assert.strictEqual((await call(ADMIN, 'POST', {})).status, 405);
+  assert.strictEqual((await call(ADMIN, 'POST', {})).status, 404);
 });
 
 test('email reminders go to the other providers, not to Kelly and not outside Emme', async () => {

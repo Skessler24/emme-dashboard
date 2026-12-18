@@ -4,14 +4,16 @@ on:
   push:
     branches:
       - main
+  # No preview sites for pull requests: they filled up the app's staging slots and failed.
+  # "closed" is kept so any preview that still exists is removed when its pull request closes.
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [closed]
     branches:
       - main
 
 jobs:
   build_and_deploy_job:
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed')
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     name: Build and Deploy Job
     steps:
