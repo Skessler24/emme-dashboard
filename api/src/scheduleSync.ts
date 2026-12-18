@@ -7,6 +7,7 @@ import {
   applyDaysToWorkspace,
   applyScheduleWorkbook,
   buildScheduleWorkbook,
+  dashboardCopyFolder,
   dashboardCopyName,
   exportedDays,
   fingerprintDays,
@@ -16,7 +17,6 @@ import {
   scheduleItemInfo,
   writeScheduleBytes,
 } from './scheduleWorkbook';
-import { SCHEDULE_ROOT } from './providerSetup';
 
 /**
  * Two-way sync between a provider's dashboard schedule and their SharePoint workbook.
@@ -177,15 +177,16 @@ export async function pullSchedule(workspace: Workspace, email: string, meta: Sy
 }
 
 /**
- * Replaces the provider's read-only "<Name> - Dashboard Copy.xlsx" in Provider Schedules with the schedule
- * as it is on the dashboard now. A dashboard with nothing in it writes nothing.
+ * Replaces the provider's read-only "<Name> - Dashboard Copy.xlsx" in their own folder in Provider Schedules
+ * with the schedule as it is on the dashboard now. A dashboard with nothing in it writes nothing.
  */
-async function pushDashboardCopy(workspace: Workspace, email: string, meta: SyncMeta): Promise<PushResult> {
+export async function pushDashboardCopy(workspace: Workspace, email: string, meta: SyncMeta): Promise<PushResult> {
   try {
     const desired = exportedDays(workspace);
     if (!hasRows(desired)) return { ok: true, unchanged: true, meta };
-    const fileName = dashboardCopyName(await getUserDisplayName(email), email);
-    const segments = SCHEDULE_ROOT.concat([fileName]);
+    const displayName = await getUserDisplayName(email);
+    const fileName = dashboardCopyName(displayName, email);
+    const segments = (await dashboardCopyFolder(email, displayName)).concat([fileName]);
     const path = '/' + segments.join('/');
     const fingerprint = fingerprintDays(desired);
     const info = await scheduleItemInfo(segments);

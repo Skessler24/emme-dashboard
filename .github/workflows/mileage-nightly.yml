@@ -22,3 +22,14 @@ jobs:
             -H "content-type: application/json" \
             -H "x-emme-automation-key: $AUTOMATION_API_KEY" \
             -d '{"sync":true}'
+
+      - name: Refresh each provider's read-only schedule copy in SharePoint
+        env:
+          AUTOMATION_API_KEY: ${{ secrets.AUTOMATION_API_KEY }}
+        run: |
+          if [ -z "$AUTOMATION_API_KEY" ]; then
+            echo "AUTOMATION_API_KEY is not set, so the schedule copies were not refreshed."
+            exit 0
+          fi
+          curl --fail-with-body -sS "https://lively-river-0c3792c10.7.azurestaticapps.net/api/scheduling/refresh-copies" \
+            -H "x-emme-automation-key: $AUTOMATION_API_KEY"

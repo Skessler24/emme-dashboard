@@ -69,11 +69,11 @@ async function saveNote(note) {
 }
 
 test('every save rewrites the read-only Dashboard Copy, and the provider\'s own workbook is left alone', async () => {
-  const copyPath = 'LEADERSHIP TEAM/EMME Processes/Referral Process/Provider Schedules/Natalie Delgado - Dashboard Copy.xlsx';
+  const copyPath = 'LEADERSHIP TEAM/EMME Processes/Referral Process/Provider Schedules/ndelgado/Natalie Delgado - Dashboard Copy.xlsx';
   const before = Buffer.from(drive.bytes);
   const put = await saveNote('Latest Made Up Note');
   assert.strictEqual(put.body.sharePoint.ok, true, JSON.stringify(put.body.sharePoint));
-  assert.ok(put.body.sharePoint.path.endsWith('Natalie Delgado - Dashboard Copy.xlsx'), put.body.sharePoint.path);
+  assert.ok(put.body.sharePoint.path.endsWith('/ndelgado/Natalie Delgado - Dashboard Copy.xlsx'), 'the copy is in the provider\'s own folder: ' + put.body.sharePoint.path);
   const copy = await workbook.readScheduleDays(new Uint8Array(drive.copies[copyPath]));
   assert.ok((copy.monday || []).some((row) => row.notes === 'Latest Made Up Note'), 'the copy holds the latest save');
   assert.ok(Buffer.from(drive.bytes).equals(before), 'the provider\'s own workbook was not touched');

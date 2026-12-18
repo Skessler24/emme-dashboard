@@ -14,7 +14,8 @@ import {
 } from './providerSetup';
 import { handleReflectiveRequest } from './reflectiveRequest';
 import { handleReferrals } from './referralsService';
-import { availabilityForWindow, openingsFromDashboard, upcomingSpotsFromWorkspaces } from './schedulingService';
+import { availabilityForWindow, hasScheduleData, loadStaffWorkspaces, openingsFromDashboard, upcomingSpotsFromWorkspaces } from './schedulingService';
+import { pushDashboardCopy } from './scheduleSync';
 import { createScheduleFromTemplate } from './scheduleWorkbook';
 import { checkSetup, createMissingLists } from './siteSetup';
 import {
@@ -629,6 +630,30 @@ async function scheduling(context: FnContext, req: HttpRequest): Promise<void> {
       staff: found.staff,
       openingSoon,
     });
+    return;
+  }
+  if (action === 'refresh-copies') {
+    // Rewrites every provider's read-only Dashboard Copy in their own Provider Schedules folder.
+    // Run nightly by GitHub Actions with the automation key; a signed-in admin may run it too.
+    const admin = await requireAdmin(context, req);
+    if (!admin) return;
+    const loaded = await loadStaffWorkspaces();
+    if (!loaded.configured) {
+      json(context, 503, { configured: false, error: 'Scheduling storage is not configured. Set AZURE_STORAGE_CONNECTION_STRING.' });
+      return;
+    }
+    const results: Array<{ email: string; ok: boolean; path?: string; skipped?: boolean; error?: string }> = [];
+    for (let i = 0; i < loaded.workspaces.length; i++) {
+      const row = loaded.workspaces[i];
+      if (!hasScheduleData(row.workspace as any)) {
+        results.push({ email: row.email, ok: true, skipped: true });
+        continue;
+      }
+      const pushed = await pushDashboardCopy(row.workspace as any, row.email, {});
+      results.push({ email: row.email, ok: pushed.ok, path: pushed.path, error: pushed.error });
+    }
+    const failed = results.filter(function (item) { return !item.ok; }).length;
+    json(context, 200, { written: results.filter(function (item) { return item.ok && !item.skipped; }).length, failed, results });
     return;
   }
   json(context, 404, { error: 'Not found' });

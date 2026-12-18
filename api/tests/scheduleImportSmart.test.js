@@ -160,3 +160,46 @@ test('a workbook the dashboard itself wrote reads back the same as the exact rea
   assert.deepEqual(r.days.monday.map((s) => s.status), ['Full', 'Open 3x (2,3,4)']);
   assert.deepEqual(r.days.thursday.map((s) => s.status), ['Makeup']);
 });
+
+test('the read-only Dashboard Copy can be uploaded back with Date of birth, PAR expiration and schedule notes in place', async () => {
+  const ExcelJS = require('exceljs');
+  const workbook = require('../dist/scheduleWorkbook.js');
+  const ws = {
+    boards: [{ name: 'Current Schedule', days: [
+      { name: 'Monday', slots: [{ time: '9:00 AM', status: 'Full', notes: 'Ava Lopez', scheduleNotes: 'moving to Tue in Jan' }] },
+      { name: 'Tuesday', slots: [{ time: '1:00 PM', status: 'Full', notes: 'Ben Ortiz', dob: '03/04/2024', parExpires: '06/30/2027' }] },
+    ] }],
+    clients: [{ name: 'Ava Lopez', dob: '01/15/2024', parExpires: '02/28/2027' }],
+  };
+  const bytes = await workbook.buildScheduleWorkbook(ws, { readOnly: true });
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(bytes);
+  const sheet = wb.worksheets[0];
+  const rows = [];
+  for (let r = 1; r <= sheet.rowCount; r++) {
+    const row = [];
+    // Cells as the browser's spreadsheet reader shows them: "9:00 AM" and "01/15/2024".
+    for (let c = 1; c <= 8; c++) {
+      const value = sheet.getRow(r).getCell(c).value;
+      if (value instanceof Date && value.getUTCFullYear() < 1901) {
+        const h = value.getUTCHours();
+        row.push(((h % 12) || 12) + ':' + String(value.getUTCMinutes()).padStart(2, '0') + (h < 12 ? ' AM' : ' PM'));
+      } else if (value instanceof Date) {
+        row.push(String(value.getUTCMonth() + 1).padStart(2, '0') + '/' + String(value.getUTCDate()).padStart(2, '0') + '/' + value.getUTCFullYear());
+      } else {
+        row.push(String(sheet.getRow(r).getCell(c).text || ''));
+      }
+    }
+    rows.push(row);
+  }
+  const found = lib.scheduleFromMatrix(rows);
+  const ava = found.days.monday[0];
+  assert.strictEqual(ava.notes, 'Ava Lopez');
+  assert.strictEqual(ava.dob, '01/15/2024');
+  assert.strictEqual(ava.parExpires, '02/28/2027');
+  assert.strictEqual(ava.scheduleNotes, 'moving to Tue in Jan');
+  assert.strictEqual(ava.lastDay, '');
+  const ben = found.days.tuesday[0];
+  assert.strictEqual(ben.dob, '03/04/2024');
+  assert.strictEqual(ben.parExpires, '06/30/2027');
+});

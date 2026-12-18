@@ -5,6 +5,10 @@
       "allowedRoles": ["anonymous", "authenticated"]
     },
     {
+      "route": "/api/scheduling/refresh-copies",
+      "allowedRoles": ["anonymous", "authenticated"]
+    },
+    {
       "route": "/api/cancellations",
       "allowedRoles": ["anonymous", "authenticated"]
     },
